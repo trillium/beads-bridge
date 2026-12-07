@@ -10,11 +10,11 @@
 // Policy (addresses and User-Agent are routing hints only, never auth):
 // - `/.well-known/*`, `/oauth/*` — public by design (connector setup:
 //   discovery, dynamic registration, approval, token exchange).
-// - `/mcp`, `/jungle/mcp`, `/chatgpt/mcp`, `/grok/mcp`, `/gemini/mcp` —
-//   public by design at this layer; the bearer credential is enforced
+// - `/mcp`, `/jungle/mcp`, `/chatgpt/mcp`, `/grok/mcp`, `/gemini/mcp`,
+//   `/infinitary/mcp` — public by design at this layer; the bearer credential is enforced
 //   downstream (`withMcpAuth(required: true)` with exact-audience checks in
 //   `src/routes/mcp.ts` / `src/routes/jungle.ts` / `src/routes/chatgpt.ts` /
-//   `src/routes/grok.ts` / `src/routes/gemini.ts`).
+//   `src/routes/grok.ts` / `src/routes/gemini.ts` / `src/routes/infinitary.ts`).
 // - Every other route requires a valid bearer credential (a live OAuth
 //   access token from `lookupAccess`, either audience, or the existing
 //   `toolKey` service credential) — from anywhere, Funnel included. This
@@ -98,6 +98,7 @@ export function classifyIngress(req: Request): IngressVerdict {
     p === '/chatgpt/mcp' ||
     p === '/grok/mcp' ||
     p === '/gemini/mcp' ||
+    p === '/infinitary/mcp' ||
     p.startsWith('/.well-known/') ||
     p.startsWith('/oauth/')
   ) {

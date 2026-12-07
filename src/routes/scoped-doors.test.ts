@@ -11,7 +11,7 @@
 // Unit tests: FUNNEL_BASE=https://example.test bun test src/routes/scoped-doors.test.ts
 // (Importing a door pulls BASE from config, so FUNNEL_BASE must be set.)
 // Live tests need the loopback gateway (launchd com.mcpjungle.gateway) with the
-// `chatgpt`, `grok` and `gemini` tool groups registered, and run only with
+// `chatgpt`, `grok`, `gemini` and `infinitary` tool groups registered, and run only with
 // JUNGLE_LIVE=1 — loopback only, never public.
 import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -23,6 +23,7 @@ import { BASE } from '../config'
 import {
   chatgptResource,
   geminiResource,
+  infinitaryResource,
   grokResource,
   jungleResource,
   mcpResource,
@@ -32,6 +33,7 @@ import {
 import { assertLoopbackUpstream } from '../lib/scoped-door'
 import { CHATGPT_UPSTREAM, chatgptRouter, verifyChatgptToken } from './chatgpt'
 import { GEMINI_UPSTREAM, geminiRouter, verifyGeminiToken } from './gemini'
+import { INFINITARY_UPSTREAM, infinitaryRouter, verifyInfinitaryToken } from './infinitary'
 import { GROK_UPSTREAM, grokRouter, verifyGrokToken } from './grok'
 import { oauthRouter } from './oauth'
 
@@ -81,6 +83,15 @@ const DOORS: Door[] = [
     resource: geminiResource,
     router: geminiRouter,
   },
+  {
+    name: 'infinitary',
+    path: '/infinitary/mcp',
+    upstream: INFINITARY_UPSTREAM,
+    file: 'src/routes/infinitary.ts',
+    verify: verifyInfinitaryToken,
+    resource: infinitaryResource,
+    router: infinitaryRouter,
+  },
 ]
 
 // Every audience the server mints for. The OAuth server, the gates and the
@@ -92,6 +103,7 @@ const AUDIENCES: { name: string; resource: (base: string) => string }[] = [
   { name: 'chatgpt', resource: chatgptResource },
   { name: 'grok', resource: grokResource },
   { name: 'gemini', resource: geminiResource },
+  { name: 'infinitary', resource: infinitaryResource },
 ]
 
 // ── Audience isolation (the boundary that must never widen) ────────────────
@@ -164,7 +176,7 @@ describe('scoped door wiring (source contract)', () => {
     const lib = readFileSync(join(root, 'src/lib/oauth.ts'), 'utf8')
     const fn = /export function audienceResources\(base: string\): string\[\] \{([\s\S]*?)\n\}/.exec(lib)
     assert.ok(fn, 'audienceResources must exist')
-    for (const path of ['/mcp', '/jungle/mcp', '/chatgpt/mcp', '/grok/mcp', '/gemini/mcp']) {
+    for (const path of ['/mcp', '/jungle/mcp', '/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp']) {
       assert.ok(fn[1].includes(`\${bare}${path}`), `audienceResources must carry ${path}`)
     }
     assert.ok(

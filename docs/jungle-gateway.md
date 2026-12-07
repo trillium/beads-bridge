@@ -311,3 +311,26 @@ three doors — gate matrix incl. the all-pairs audience refusal, loopback pin,
 discovery served for real, all-pairs source contract) plus
 `JUNGLE_LIVE=1` parity for the `grok` and `gemini` groups in
 `src/routes/jungle-parity.test.ts`.
+
+## Scoped Infinitary doorway
+
+`/infinitary/mcp` (`src/routes/infinitary.ts`) is a scoped group door of the
+same shape as `/gemini/mcp`: it proxies to the loopback group endpoint
+`http://127.0.0.1:8338/v0/groups/infinitary/mcp` (the Infinitary MCP tools
+only), behind the same OAuth gate, with its own audience
+(`infinitaryResource(BASE)` in `src/lib/oauth.ts`). Public connector address:
+`https://mcpjungle.trilliumsmith.com/infinitary/mcp`.
+
+- Discovery is served at `/.well-known/oauth-protected-resource/infinitary/mcp`
+  and `/.well-known/oauth-authorization-server/infinitary/mcp`; anonymous
+  callers get the RFC 9728 401 challenge pointing at that metadata.
+- A token minted for any other door never opens `/infinitary/mcp`, and an
+  infinitary token opens no other door (exact-audience equality, covered by
+  the all-pairs matrix in `src/routes/scoped-doors.test.ts`).
+- Host-side prerequisites are operator work, not repo changes: create the
+  `infinitary` group on the gateway
+  (`mcpjungle --registry http://127.0.0.1:8338 create group --conf <file>`)
+  and allow the `/infinitary/mcp` path in the public reverse proxy.
+- Not part of the `JUNGLE_LIVE=1` beads-bridge-only parity set in
+  `src/routes/jungle-parity.test.ts`: the group carries Infinitary tools, not
+  `beads-bridge`.
