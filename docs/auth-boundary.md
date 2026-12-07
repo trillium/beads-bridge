@@ -11,7 +11,7 @@ translation to "Session terminated" happens in the client or a hop we do not own
 
 ## Where the boundary is
 
-The bridge doors (`/mcp`, `/chatgpt/mcp`, `/jungle/mcp`, `/grok/mcp`, `/gemini/mcp`) are the only
+The bridge doors (`/mcp`, `/chatgpt/mcp`, `/jungle/mcp`, `/grok/mcp`, `/gemini/mcp`, `/infinitary/mcp`) are the only
 credential check. MCPJungle (`127.0.0.1:8338`) and the session proxy (`127.0.0.1:8337`) accept any
 bearer or none on loopback (captured 2026-10-14: `initialize` with no token, `not-a-token` and a
 well-formed unknown token all returned `200` + a fresh `Mcp-Session-Id`; a `tools/list` with a

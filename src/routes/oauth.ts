@@ -26,6 +26,7 @@ import {
   cimdRedirectUris,
   consumeCode,
   geminiResource,
+  infinitaryResource,
   grantApproval,
   grokResource,
   jungleResource,
@@ -91,6 +92,9 @@ mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/grok/mcp', grokPr
 // Scoped Gemini front-door audience (resource https://host/gemini/mcp).
 const geminiProtectedHandler = protectedResourceHandler({ authServerUrls: [ISSUER], resourceUrl: geminiResource(BASE) })
 mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/gemini/mcp', geminiProtectedHandler)
+// Scoped Infinitary front-door audience (resource https://host/infinitary/mcp).
+const infinitaryProtectedHandler = protectedResourceHandler({ authServerUrls: [ISSUER], resourceUrl: infinitaryResource(BASE) })
+mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/infinitary/mcp', infinitaryProtectedHandler)
 
 const authorizationHandler = (_req: Request, res: Response) => {
   res.json(buildAuthorizationServerMetadata(ISSUER))
@@ -109,6 +113,8 @@ oauthRouter.get('/.well-known/oauth-authorization-server/chatgpt/mcp', authoriza
 oauthRouter.get('/.well-known/oauth-authorization-server/grok/mcp', authorizationHandler)
 // Scoped Gemini front-door audience (resource https://host/gemini/mcp).
 oauthRouter.get('/.well-known/oauth-authorization-server/gemini/mcp', authorizationHandler)
+// Scoped Infinitary front-door audience (resource https://host/infinitary/mcp).
+oauthRouter.get('/.well-known/oauth-authorization-server/infinitary/mcp', authorizationHandler)
 
 // ── Dynamic client registration (RFC 7591, public clients) ──────────────────
 
