@@ -24,6 +24,8 @@ import { serverVersion } from './whoami'
 import { loadManifest } from './capabilities'
 import { scratchAppend } from './scratchpad'
 import { readBeadCommentsSlice } from './comments-slice'
+import { firstmateActivitySince } from './firstmate-activity'
+import { forwardInfinitaryRead, INFINITARY_READ_TOOLS } from './infinitary-forward'
 
 export type WildcardEffect = 'read' | 'write'
 
@@ -213,7 +215,58 @@ const wildcardRegistry: WildcardDef[] = [
       return { text: JSON.stringify(res.result, null, 2) }
     },
   },
+  {
+    id: 'firstmate_activity_since',
+    title: 'What the first mate has done since you last asked',
+    description:
+      'Read-only first-mate activity feed. Invoke with an empty payload to get everything new since ' +
+      'the last time THIS caller asked (the server keeps the cursor, keyed on your caller name) plus a ' +
+      'one-line summary. The cursor advances when your next call arrives, so a dropped reply is re-sent; ' +
+      'peek=true reads without moving it, since=<ISO time> reads after an explicit time, reset=<ISO time> ' +
+      'sets the cursor. Replies are capped at 30 events and say "more available" instead of truncating ' +
+      'silently. Guide: brain-vxo3x (brain show brain-vxo3x).',
+    version: '1.13.0',
+    effect: 'read',
+    keywords: ['firstmate', 'first', 'mate', 'activity', 'happened', 'since', 'last', 'time', 'new', 'feed', 'cursor', 'infinitary', 'crew', 'tasks', 'status', 'update'],
+    params: [
+      { name: 'peek', type: 'boolean', required: false, description: 'Read since the stored cursor without moving it (also re-reads a dropped reply)' },
+      { name: 'since', type: 'string', required: false, description: 'ISO-8601 time: read events after this instead of the stored cursor', maxLength: 40 },
+      { name: 'reset', type: 'string', required: false, description: 'ISO-8601 time: set the stored cursor there and return only a confirmation (not with peek/since)', maxLength: 40 },
+    ],
+    maxPayloadChars: 300,
+    run: (input, ctx) => firstmateActivitySince(
+      {
+        peek: input.peek === true,
+        since: typeof input.since === 'string' ? input.since : undefined,
+        reset: typeof input.reset === 'string' ? input.reset : undefined,
+      },
+      ctx.caller,
+    ),
+  },
 ]
+
+// Read-only Infinitary connector tools (fixed allowlist in ./infinitary-forward;
+// writes are deliberately excluded and stay on /infinitary/mcp). Ids are
+// infinitary_<tool> (the id grammar has no hyphen).
+const infinitaryDefs: WildcardDef[] = INFINITARY_READ_TOOLS.map(({ tool, blurb }) => ({
+  id: `infinitary_${tool}`,
+  title: `Infinitary ${tool} (read-only)`,
+  description:
+    `Read-only Infinitary connector tool: ${blurb}. Forwarded to the existing loopback Infinitary ` +
+    'gateway path with no extra grant; whatever the connector\'s own grants refuse stays refused. ' +
+    'Pass tool arguments as a JSON object string in `arguments`. Write tools (answer, talk, run, note) ' +
+    'are NOT available here — use /infinitary/mcp. Guide: brain-vxo3x.',
+  version: '1.13.0',
+  effect: 'read' as const,
+  keywords: ['infinitary', tool, 'first', 'mate', 'connector', 'read', 'cards', 'tasks'],
+  params: [
+    { name: 'arguments', type: 'string' as const, required: false, description: 'JSON object string of tool arguments, e.g. {"limit":5} (max 1500 chars)', maxLength: 1500 },
+  ],
+  maxPayloadChars: 1700,
+  run: (input: Record<string, string | number | boolean>) =>
+    forwardInfinitaryRead(tool, typeof input.arguments === 'string' ? input.arguments : undefined),
+}))
+wildcardRegistry.push(...infinitaryDefs)
 
 /** The full registry (a copy — callers must not mutate the allowlist). */
 export function listWildcards(): WildcardDef[] {
