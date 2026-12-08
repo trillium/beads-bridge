@@ -25,6 +25,7 @@ import { loadManifest } from './capabilities'
 import { scratchAppend } from './scratchpad'
 import { readBeadCommentsSlice } from './comments-slice'
 import { firstmateActivitySince } from './firstmate-activity'
+import { forwardInfinitaryRead, INFINITARY_READ_TOOLS } from './infinitary-forward'
 
 export type WildcardEffect = 'read' | 'write'
 
@@ -243,6 +244,29 @@ const wildcardRegistry: WildcardDef[] = [
     ),
   },
 ]
+
+// Read-only Infinitary connector tools (fixed allowlist in ./infinitary-forward;
+// writes are deliberately excluded and stay on /infinitary/mcp). Ids are
+// infinitary_<tool> (the id grammar has no hyphen).
+const infinitaryDefs: WildcardDef[] = INFINITARY_READ_TOOLS.map(({ tool, blurb }) => ({
+  id: `infinitary_${tool}`,
+  title: `Infinitary ${tool} (read-only)`,
+  description:
+    `Read-only Infinitary connector tool: ${blurb}. Forwarded to the existing loopback Infinitary ` +
+    'gateway path with no extra grant; whatever the connector\'s own grants refuse stays refused. ' +
+    'Pass tool arguments as a JSON object string in `arguments`. Write tools (answer, talk, run, note) ' +
+    'are NOT available here — use /infinitary/mcp. Guide: brain-vxo3x.',
+  version: '1.13.0',
+  effect: 'read' as const,
+  keywords: ['infinitary', tool, 'first', 'mate', 'connector', 'read', 'cards', 'tasks'],
+  params: [
+    { name: 'arguments', type: 'string' as const, required: false, description: 'JSON object string of tool arguments, e.g. {"limit":5} (max 1500 chars)', maxLength: 1500 },
+  ],
+  maxPayloadChars: 1700,
+  run: (input: Record<string, string | number | boolean>) =>
+    forwardInfinitaryRead(tool, typeof input.arguments === 'string' ? input.arguments : undefined),
+}))
+wildcardRegistry.push(...infinitaryDefs)
 
 /** The full registry (a copy — callers must not mutate the allowlist). */
 export function listWildcards(): WildcardDef[] {

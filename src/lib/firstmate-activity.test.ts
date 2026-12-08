@@ -13,7 +13,8 @@ import {
   setFirstmateReader,
   type ActivityEvent,
 } from './firstmate-activity'
-import { findWildcard, formatWildcardDescribe, invokeWildcard, searchWildcards } from './wildcard'
+import { findWildcard, formatWildcardDescribe, invokeWildcard, listWildcards, searchWildcards } from './wildcard'
+import { FORWARD_RESULT_CHARS, setInfinitaryForwarder } from './infinitary-forward'
 
 const CTX = { caller: 'chatgpt' }
 const ev = (n: number, task = 'INA-1'): ActivityEvent => ({
@@ -131,5 +132,30 @@ describe('capability registration', () => {
     assert.ok(!bad.ok && bad.code === 'invalid_payload')
     const failing = await invokeWildcard('firstmate_activity_since', { reset: 'nope' }, CTX)
     assert.ok(!failing.ok && failing.code === 'capability_failed')
+  })
+})
+
+describe('infinitary read-only forwarding', () => {
+  it('registers exactly the allowlisted read tools, all effect=read, no write tools', async () => {
+    const ids = listWildcards().map((d) => d.id).filter((i) => i.startsWith('infinitary_')).sort()
+    assert.deepEqual(ids, ['infinitary_activity', 'infinitary_card', 'infinitary_cards', 'infinitary_conversation', 'infinitary_home', 'infinitary_knowledge', 'infinitary_task', 'infinitary_tasks'])
+    for (const i of ids) assert.equal(findWildcard(i)?.effect, 'read')
+    for (const w of ['answer', 'talk', 'run', 'note']) assert.equal(findWildcard(`infinitary_${w}`), undefined)
+  })
+  it('forwards parsed arguments through the injected caller and caps the answer', async () => {
+    let seen: unknown
+    setInfinitaryForwarder(async (tool, args) => { seen = { tool, args }; return 'x'.repeat(FORWARD_RESULT_CHARS + 50) })
+    try {
+      const r = await invokeWildcard('infinitary_cards', { arguments: '{"limit":5}' }, CTX)
+      assert.deepEqual(seen, { tool: 'cards', args: { limit: 5 } })
+      assert.ok(r.ok && r.text.includes('truncated'))
+      const bad = await invokeWildcard('infinitary_cards', { arguments: '[1]' }, CTX)
+      assert.ok(!bad.ok && bad.code === 'capability_failed' && /JSON object/.test(bad.message))
+      const none = await invokeWildcard('infinitary_home', {}, CTX)
+      assert.deepEqual(seen, { tool: 'home', args: {} })
+      assert.ok(none.ok)
+    } finally {
+      setInfinitaryForwarder(undefined)
+    }
   })
 })
