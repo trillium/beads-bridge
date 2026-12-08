@@ -24,6 +24,7 @@ import { serverVersion } from './whoami'
 import { loadManifest } from './capabilities'
 import { scratchAppend } from './scratchpad'
 import { readBeadCommentsSlice } from './comments-slice'
+import { firstmateActivitySince } from './firstmate-activity'
 
 export type WildcardEffect = 'read' | 'write'
 
@@ -212,6 +213,34 @@ const wildcardRegistry: WildcardDef[] = [
       if (!res.ok) throw new Error(res.error)
       return { text: JSON.stringify(res.result, null, 2) }
     },
+  },
+  {
+    id: 'firstmate_activity_since',
+    title: 'What the first mate has done since you last asked',
+    description:
+      'Read-only first-mate activity feed. Invoke with an empty payload to get everything new since ' +
+      'the last time THIS caller asked (the server keeps the cursor, keyed on your caller name) plus a ' +
+      'one-line summary. The cursor advances when your next call arrives, so a dropped reply is re-sent; ' +
+      'peek=true reads without moving it, since=<ISO time> reads after an explicit time, reset=<ISO time> ' +
+      'sets the cursor. Replies are capped at 30 events and say "more available" instead of truncating ' +
+      'silently. Guide: brain-vxo3x (brain show brain-vxo3x).',
+    version: '1.13.0',
+    effect: 'read',
+    keywords: ['firstmate', 'first', 'mate', 'activity', 'happened', 'since', 'last', 'time', 'new', 'feed', 'cursor', 'infinitary', 'crew', 'tasks', 'status', 'update'],
+    params: [
+      { name: 'peek', type: 'boolean', required: false, description: 'Read since the stored cursor without moving it (also re-reads a dropped reply)' },
+      { name: 'since', type: 'string', required: false, description: 'ISO-8601 time: read events after this instead of the stored cursor', maxLength: 40 },
+      { name: 'reset', type: 'string', required: false, description: 'ISO-8601 time: set the stored cursor there and return only a confirmation (not with peek/since)', maxLength: 40 },
+    ],
+    maxPayloadChars: 300,
+    run: (input, ctx) => firstmateActivitySince(
+      {
+        peek: input.peek === true,
+        since: typeof input.since === 'string' ? input.since : undefined,
+        reset: typeof input.reset === 'string' ? input.reset : undefined,
+      },
+      ctx.caller,
+    ),
   },
 ]
 
