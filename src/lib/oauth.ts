@@ -98,7 +98,7 @@ export function validateCimdDoc(clientId: string, doc: unknown): { ok: boolean; 
 // client asks for anything else (RFC 8707 audience binding). All entries are
 // returned verbatim so each gate can enforce exact-audience equality: a token
 // minted for one audience never opens another (/mcp, /jungle/mcp, and the
-// scoped group doors /chatgpt/mcp, /grok/mcp, /gemini/mcp, /infinitary/mcp).
+// scoped group doors /chatgpt/mcp, /grok/mcp, /gemini/mcp, /infinitary/mcp, /claude/mcp).
 //
 // One source of truth on purpose: `normalizeResource` and the
 // `invalid_target` rejection both read this list, so a door cannot be mounted
@@ -112,6 +112,7 @@ export function audienceResources(base: string): string[] {
     `${bare}/grok/mcp`,
     `${bare}/gemini/mcp`,
     `${bare}/infinitary/mcp`,
+    `${bare}/claude/mcp`,
   ]
 }
 
@@ -166,6 +167,13 @@ export function geminiResource(base: string): string {
 // A distinct audience so infinitary tokens never cross-accept.
 export function infinitaryResource(base: string): string {
   return `${base.replace(/\/$/, '')}/infinitary/mcp`
+}
+
+// Scoped Claude front-door resource: same shape again, aimed at the loopback
+// MCPJungle `claude` tool group (see src/routes/claude.ts). A distinct
+// audience so claude tokens never cross-accept.
+export function claudeResource(base: string): string {
+  return `${base.replace(/\/$/, '')}/claude/mcp`
 }
 
 export function parseScope(scope: string | undefined): string[] | null {

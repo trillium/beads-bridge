@@ -21,7 +21,7 @@ describe('OAuth discovery mounts', () => {
     assert.ok(code.includes("'/.well-known/oauth-authorization-server/mcp'"))
   })
   it('serves both metadata docs for every scoped group door', () => {
-    for (const path of ['/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp']) {
+    for (const path of ['/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp', '/claude/mcp']) {
       assert.ok(code.includes(`'/.well-known/oauth-protected-resource${path}'`))
       assert.ok(code.includes(`'/.well-known/oauth-authorization-server${path}'`))
     }
