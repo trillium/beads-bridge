@@ -24,6 +24,7 @@ import {
   consumePendingApproval,
   createPendingApproval,
   cimdRedirectUris,
+  claudeResource,
   consumeCode,
   geminiResource,
   infinitaryResource,
@@ -95,6 +96,9 @@ mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/gemini/mcp', gemi
 // Scoped Infinitary front-door audience (resource https://host/infinitary/mcp).
 const infinitaryProtectedHandler = protectedResourceHandler({ authServerUrls: [ISSUER], resourceUrl: infinitaryResource(BASE) })
 mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/infinitary/mcp', infinitaryProtectedHandler)
+// Scoped Claude front-door audience (resource https://host/claude/mcp).
+const claudeProtectedHandler = protectedResourceHandler({ authServerUrls: [ISSUER], resourceUrl: claudeResource(BASE) })
+mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/claude/mcp', claudeProtectedHandler)
 
 const authorizationHandler = (_req: Request, res: Response) => {
   res.json(buildAuthorizationServerMetadata(ISSUER))
@@ -115,6 +119,8 @@ oauthRouter.get('/.well-known/oauth-authorization-server/grok/mcp', authorizatio
 oauthRouter.get('/.well-known/oauth-authorization-server/gemini/mcp', authorizationHandler)
 // Scoped Infinitary front-door audience (resource https://host/infinitary/mcp).
 oauthRouter.get('/.well-known/oauth-authorization-server/infinitary/mcp', authorizationHandler)
+// Scoped Claude front-door audience (resource https://host/claude/mcp).
+oauthRouter.get('/.well-known/oauth-authorization-server/claude/mcp', authorizationHandler)
 
 // ── Dynamic client registration (RFC 7591, public clients) ──────────────────
 

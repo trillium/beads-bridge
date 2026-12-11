@@ -334,3 +334,24 @@ only), behind the same OAuth gate, with its own audience
 - Not part of the `JUNGLE_LIVE=1` beads-bridge-only parity set in
   `src/routes/jungle-parity.test.ts`: the group carries Infinitary tools, not
   `beads-bridge`.
+
+## Scoped Claude doorway
+
+`/claude/mcp` (`src/routes/claude.ts`) is a scoped group door of the same
+shape as `/infinitary/mcp`: it proxies to the loopback group endpoint
+`http://127.0.0.1:8338/v0/groups/claude/mcp` (the `beads-bridge` and
+`infinitary` servers only), behind the same OAuth gate, with its own audience
+(`claudeResource(BASE)` in `src/lib/oauth.ts`). Public connector address:
+`https://mcpjungle.trilliumsmith.com/claude/mcp`.
+
+- Discovery is served at `/.well-known/oauth-protected-resource/claude/mcp`
+  and `/.well-known/oauth-authorization-server/claude/mcp`; anonymous callers
+  get the RFC 9728 401 challenge pointing at that metadata.
+- A token minted for any other door never opens `/claude/mcp`, and a claude
+  token opens no other door (exact-audience equality, covered by the
+  all-pairs matrix in `src/routes/scoped-doors.test.ts`).
+- Host-side prerequisites are operator work, not repo changes: create the
+  `claude` group on the gateway (`included_servers: beads-bridge, infinitary`)
+  and allow the `/claude/mcp` path in the public reverse proxy.
+- Not part of the `JUNGLE_LIVE=1` beads-bridge-only parity set in
+  `src/routes/jungle-parity.test.ts`: the group also carries Infinitary tools.

@@ -11,7 +11,7 @@
 // Unit tests: FUNNEL_BASE=https://example.test bun test src/routes/scoped-doors.test.ts
 // (Importing a door pulls BASE from config, so FUNNEL_BASE must be set.)
 // Live tests need the loopback gateway (launchd com.mcpjungle.gateway) with the
-// `chatgpt`, `grok`, `gemini` and `infinitary` tool groups registered, and run only with
+// `chatgpt`, `grok`, `gemini`, `infinitary` and `claude` tool groups registered, and run only with
 // JUNGLE_LIVE=1 — loopback only, never public.
 import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -22,6 +22,7 @@ import express from 'express'
 import { BASE } from '../config'
 import {
   chatgptResource,
+  claudeResource,
   geminiResource,
   infinitaryResource,
   grokResource,
@@ -32,6 +33,7 @@ import {
 } from '../lib/oauth'
 import { assertLoopbackUpstream } from '../lib/scoped-door'
 import { CHATGPT_UPSTREAM, chatgptRouter, verifyChatgptToken } from './chatgpt'
+import { CLAUDE_UPSTREAM, claudeRouter, verifyClaudeToken } from './claude'
 import { GEMINI_UPSTREAM, geminiRouter, verifyGeminiToken } from './gemini'
 import { INFINITARY_UPSTREAM, infinitaryRouter, verifyInfinitaryToken } from './infinitary'
 import { GROK_UPSTREAM, grokRouter, verifyGrokToken } from './grok'
@@ -92,6 +94,15 @@ const DOORS: Door[] = [
     resource: infinitaryResource,
     router: infinitaryRouter,
   },
+  {
+    name: 'claude',
+    path: '/claude/mcp',
+    upstream: CLAUDE_UPSTREAM,
+    file: 'src/routes/claude.ts',
+    verify: verifyClaudeToken,
+    resource: claudeResource,
+    router: claudeRouter,
+  },
 ]
 
 // Every audience the server mints for. The OAuth server, the gates and the
@@ -104,6 +115,7 @@ const AUDIENCES: { name: string; resource: (base: string) => string }[] = [
   { name: 'grok', resource: grokResource },
   { name: 'gemini', resource: geminiResource },
   { name: 'infinitary', resource: infinitaryResource },
+  { name: 'claude', resource: claudeResource },
 ]
 
 // ── Audience isolation (the boundary that must never widen) ────────────────
@@ -176,7 +188,7 @@ describe('scoped door wiring (source contract)', () => {
     const lib = readFileSync(join(root, 'src/lib/oauth.ts'), 'utf8')
     const fn = /export function audienceResources\(base: string\): string\[\] \{([\s\S]*?)\n\}/.exec(lib)
     assert.ok(fn, 'audienceResources must exist')
-    for (const path of ['/mcp', '/jungle/mcp', '/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp']) {
+    for (const path of ['/mcp', '/jungle/mcp', '/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp', '/claude/mcp']) {
       assert.ok(fn[1].includes(`\${bare}${path}`), `audienceResources must carry ${path}`)
     }
     assert.ok(
