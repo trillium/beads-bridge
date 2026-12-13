@@ -254,8 +254,8 @@ const infinitaryDefs: WildcardDef[] = INFINITARY_READ_TOOLS.map(({ tool, blurb }
   description:
     `Read-only Infinitary connector tool: ${blurb}. Forwarded to the existing loopback Infinitary ` +
     'gateway path with no extra grant; whatever the connector\'s own grants refuse stays refused. ' +
-    'Pass tool arguments as a JSON object string in `arguments`. Write tools (answer, talk, run, note) ' +
-    'are NOT available here — use /infinitary/mcp. Guide: brain-vxo3x.',
+    'Pass tool arguments as a JSON object string in `arguments`. Write tools are NOT available here; ' +
+    'the /infinitary/mcp door serves the connector tools the gateway passes. Guide: brain-vxo3x.',
   version: '1.13.0',
   effect: 'read' as const,
   keywords: ['infinitary', tool, 'first', 'mate', 'connector', 'read', 'cards', 'tasks'],

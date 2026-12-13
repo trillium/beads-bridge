@@ -136,11 +136,27 @@ describe('capability registration', () => {
 })
 
 describe('infinitary read-only forwarding', () => {
-  it('registers exactly the allowlisted read tools, all effect=read, no write tools', async () => {
+  // task-m4179o: the gateway's relay passes only cards, card, tasks, task,
+  // conversation and talk_to_first_mate, so the read capabilities are those
+  // five; home, activity and knowledge were listed but always failed.
+  it('registers exactly the read tools the gateway relay serves, all effect=read, no write tools', async () => {
     const ids = listWildcards().map((d) => d.id).filter((i) => i.startsWith('infinitary_')).sort()
-    assert.deepEqual(ids, ['infinitary_activity', 'infinitary_card', 'infinitary_cards', 'infinitary_conversation', 'infinitary_home', 'infinitary_knowledge', 'infinitary_task', 'infinitary_tasks'])
+    assert.deepEqual(ids, ['infinitary_card', 'infinitary_cards', 'infinitary_conversation', 'infinitary_task', 'infinitary_tasks'])
     for (const i of ids) assert.equal(findWildcard(i)?.effect, 'read')
-    for (const w of ['answer', 'talk', 'run', 'note']) assert.equal(findWildcard(`infinitary_${w}`), undefined)
+    for (const w of ['answer', 'talk', 'run', 'note', 'choose', 'talk_to_first_mate']) assert.equal(findWildcard(`infinitary_${w}`), undefined)
+  })
+  it('refuses the tools the relay never serves before any gateway call', async () => {
+    const calls: string[] = []
+    setInfinitaryForwarder(async (tool) => { calls.push(tool); return 'x' })
+    try {
+      for (const t of ['home', 'activity', 'knowledge']) {
+        const r = await invokeWildcard(`infinitary_${t}`, {}, CTX)
+        assert.ok(!r.ok && r.code === 'unknown_capability', `infinitary_${t} should be unknown`)
+      }
+      assert.deepEqual(calls, [])
+    } finally {
+      setInfinitaryForwarder(undefined)
+    }
   })
   it('forwards parsed arguments through the injected caller and caps the answer', async () => {
     let seen: unknown
@@ -151,8 +167,8 @@ describe('infinitary read-only forwarding', () => {
       assert.ok(r.ok && r.text.includes('truncated'))
       const bad = await invokeWildcard('infinitary_cards', { arguments: '[1]' }, CTX)
       assert.ok(!bad.ok && bad.code === 'capability_failed' && /JSON object/.test(bad.message))
-      const none = await invokeWildcard('infinitary_home', {}, CTX)
-      assert.deepEqual(seen, { tool: 'home', args: {} })
+      const none = await invokeWildcard('infinitary_conversation', {}, CTX)
+      assert.deepEqual(seen, { tool: 'conversation', args: {} })
       assert.ok(none.ok)
     } finally {
       setInfinitaryForwarder(undefined)

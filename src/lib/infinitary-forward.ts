@@ -14,18 +14,21 @@
 // only through `/infinitary/mcp`. A capability def never names a remote tool;
 // the wildcard ids are derived from this list in code, so a caller can never
 // steer a call to a tool outside it.
+//
+// The list is also bounded by what the gateway actually serves. The gateway's
+// `infinitary` server is a relay whose filter passes only cards, card, tasks,
+// task, conversation and talk_to_first_mate; any other tool is missing from the
+// gateway's catalog and every call to it fails (task-m4179o). So this list is
+// the read tools of that set: widen the relay's filter first, then add here.
 import { assertLoopbackUpstream } from './scoped-door'
 import { INFINITARY_UPSTREAM } from '../routes/infinitary'
 
 export const INFINITARY_READ_TOOLS = [
-  { tool: 'home', blurb: 'the Infinitary home overview: what needs attention now' },
   { tool: 'cards', blurb: 'list the open cards (questions, approvals, reports)' },
   { tool: 'card', blurb: 'one card in plain words with its buttons and questions' },
   { tool: 'conversation', blurb: 'the conversation with the first mate' },
   { tool: 'tasks', blurb: 'list tasks as the board lanes them' },
   { tool: 'task', blurb: 'one task and its record' },
-  { tool: 'activity', blurb: 'newest activity lines: when, kind, words, task' },
-  { tool: 'knowledge', blurb: 'knowledge collections, search and entries' },
 ] as const
 
 export type InfinitaryReadTool = typeof INFINITARY_READ_TOOLS[number]['tool']
