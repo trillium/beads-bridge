@@ -1,5 +1,5 @@
 {
-  "manifestVersion": 9,
+  "manifestVersion": 10,
   "note": "Source of truth for shipped Beads Bridge MCP capabilities. A capability is shipped only when implementation + tests + this entry + changelog/version land coherently. See task-qgplz.",
   "capabilities": [
     {
@@ -405,6 +405,13 @@
       "op": "voice_confirm",
       "introduced": "1.12.0",
       "beads": ["feature-n7e", "glossary-jgv"]
+    },
+    {
+      "id": "agent_list",
+      "title": "List agent-mail agents",
+      "op": "agent_list",
+      "introduced": "1.13.0",
+      "beads": ["task-dglgi2", "inbox-ne9t"]
     }
   ]
 }

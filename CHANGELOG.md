@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.13.0
+
+- **`agent_list`: directory of every agent-mail agent (task-dglgi2, inbox-ne9t).**
+  Lists project key, agent name, presence (active/stale/retired from
+  last_active), unread depth and how to message each (agent-mail
+  `send_message`). Built from the pilot's token-free directory resources
+  through a field whitelist, so registration tokens are never read or
+  returned. Retired agents hidden unless `include_retired`. The Duet connector
+  sees it once the bridge is deployed and the mcpjungle gateway re-registered
+  (`ops/jungle-register-bearer.sh`). Manifest v10.
+
 ## 1.12.0
 
 - **Voice-misrecognition guard: conditional two-step confirmation (feature-n7e).**

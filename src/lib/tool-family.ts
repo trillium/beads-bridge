@@ -24,7 +24,7 @@ export const TOOL_FAMILIES: ToolFamily[] = [
     prefixes: [],
   },
   { key: 'feedback', label: 'feedback', tools: ['bead_feedback', 'feedback_edit'], prefixes: [] },
-  { key: 'relay', label: 'relay', tools: ['agent_presence'], prefixes: ['relay_'] },
+  { key: 'relay', label: 'relay', tools: ['agent_presence', 'agent_list'], prefixes: ['relay_'] },
   { key: 'read', label: 'read', tools: ['bead_show', 'beads_bundle', 'query_store', 'bead_connections'], prefixes: ['retrieval_'] },
   { key: 'memory', label: 'memory', tools: ['identity_update', 'scratchpad'], prefixes: ['personality_'] },
   {

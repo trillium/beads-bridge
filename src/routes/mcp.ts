@@ -59,7 +59,7 @@ import { currentScope, registerFollowon, withFollowonScope, withResponseFooter }
 import { currentRequestCaller, withProvenance } from '../lib/provenance'
 import { withVoiceGuard, voiceFooterLine } from '../lib/voice-guard'
 import { HEARTBEAT_CALLER_ANONYMOUS, HEARTBEAT_CALLER_LOOPBACK, HEARTBEAT_EXCLUDED_TOOLS, advanceHeartbeatCursor, heartbeatReading, peekHeartbeatBlock, renderHeartbeatBlock } from '../lib/heartbeat'
-import { agentPresence, formatPresence } from '../lib/agent-mail'
+import { agentList, agentPresence, formatAgentList, formatPresence } from '../lib/agent-mail'
 import { recordLatestHeartbeat } from '../lib/heartbeat-latest'
 import { relayCatchup } from '../lib/catchup'
 import { attentionNext } from '../lib/attention'
@@ -1661,6 +1661,27 @@ const registerBridgeTools = (rawServer: McpServer): void => {
         return ok(formatPresence(p))
       } catch (e) {
         return err(`agent_presence failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    },
+  )
+
+  // Directory of every agent-mail agent (project + name + presence + how to
+  // message). Token-free by construction: built from the pilot's directory
+  // resources through a field whitelist (see agentList in ../lib/agent-mail.ts).
+  server.registerTool(
+    'agent_list',
+    {
+      title: 'List agent-mail agents',
+      description: 'List every agent-mail agent across all projects: project key, agent name, presence (active/stale/retired from last_active), unread depth, and how to message it (agent-mail send_message). No registration tokens are read or returned. Retired agents are hidden unless include_retired. Read-only; for a full readout of one agent use agent_presence.',
+      inputSchema: z.object({
+        include_retired: z.boolean().optional().describe('Also list retired agents (default false)'),
+      }),
+    },
+    async ({ include_retired }: { include_retired?: boolean }) => {
+      try {
+        return ok(formatAgentList(await agentList(), { includeRetired: include_retired === true }))
+      } catch (e) {
+        return err(`agent_list failed: ${e instanceof Error ? e.message : String(e)}`)
       }
     },
   )

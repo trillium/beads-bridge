@@ -66,6 +66,14 @@ function pilotText(json: unknown): string {
 
 /** One pilot tools/call over a fresh session. Never throws transport-safe: throws only with a message. */
 export async function pilotCall(tool: string, args: Record<string, unknown>, timeoutMs = 15000): Promise<PilotOk | PilotErr> {
+  const called = await pilotRpc('tools/call', { name: tool, arguments: args }, timeoutMs, tool)
+  const errText = pilotErrorText(called)
+  if (errText) return { ok: false, error: errText }
+  return { ok: true, text: pilotText(called) }
+}
+
+/** One pilot JSON-RPC request over a fresh session; returns the response body. Throws on transport failure. */
+async function pilotRpc(method: string, params: Record<string, unknown>, timeoutMs: number, label: string): Promise<unknown> {
   const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
   const post = async (body: unknown, sessionId?: string): Promise<{ status: number; headers: Headers; json: unknown }> => {
     const h: Record<string, string> = { ...headers }
@@ -94,11 +102,20 @@ export async function pilotCall(tool: string, args: Record<string, unknown>, tim
   }
   if (init.status !== 200 || !init.json) throw new Error(`agent mail initialize failed: HTTP ${init.status}`)
   const sessionId = init.headers.get('mcp-session-id') ?? undefined
-  const called = await post({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args } }, sessionId)
-  if (called.status !== 200 || !called.json) throw new Error(`agent mail ${tool} failed: HTTP ${called.status}`)
-  const errText = pilotErrorText(called.json)
-  if (errText) return { ok: false, error: errText }
-  return { ok: true, text: pilotText(called.json) }
+  const called = await post({ jsonrpc: '2.0', id: 2, method, params }, sessionId)
+  if (called.status !== 200 || !called.json) throw new Error(`agent mail ${label} failed: HTTP ${called.status}`)
+  return called.json
+}
+
+/** resources/read over the pilot: the first text content, or an error string. */
+async function pilotRead(uri: string): Promise<PilotOk | PilotErr> {
+  const json = await pilotRpc('resources/read', { uri }, 15000, uri)
+  const r = (json as Record<string, unknown>)?.result as Record<string, unknown> | undefined
+  const contents = r?.contents
+  const text = Array.isArray(contents) ? (contents[0] as Record<string, unknown> | undefined)?.text : undefined
+  if (typeof text === 'string') return { ok: true, text }
+  const e = (json as Record<string, unknown>)?.error as Record<string, unknown> | undefined
+  return { ok: false, error: typeof e?.message === 'string' ? e.message : `no contents for ${uri}` }
 }
 
 export type PresenceStatus = 'active' | 'stale' | 'retired' | 'credentialed' | 'unknown'
@@ -250,4 +267,95 @@ export function formatPresence(p: Presence): string {
     ...(p.unread !== undefined ? [`unread inbox: ${p.unread}${p.unreadTruncated ? '+' : ''}`] : []),
   ]
   return [head, '', ...rows, '', p.note].join('\n')
+}
+
+// ── agent_list ───────────────────────────────────────────────────────────
+// Directory of every agent-mail agent across projects. Source is the pilot's
+// token-free directory resources (resource://tooling/projects +
+// resource://agents/{project}); registration_token never appears there, and
+// every row is built from an explicit field whitelist so a future pilot field
+// can't leak through.
+
+export interface AgentRow {
+  project: string
+  agent: string
+  presence: 'active' | 'stale' | 'retired'
+  lastActive?: string
+  ageMs?: number
+  retiredAt?: string
+  unread?: number
+  program?: string
+  taskDescription?: string
+  howToMessage: string
+}
+
+export interface AgentList {
+  agents: AgentRow[]
+  /** Projects whose directory could not be read (name + short reason). */
+  failedProjects: { project: string; error: string }[]
+}
+
+function parseJson(text: string): unknown {
+  try { return JSON.parse(text) } catch { return null }
+}
+
+const str = (v: unknown, max = 200): string | undefined => (typeof v === 'string' && v ? v.slice(0, max) : undefined)
+
+/** Whitelisted row from one pilot directory entry. Null when it has no name. */
+export function agentRowFromEntry(project: string, entry: unknown, retired: boolean, now = Date.now(), staleMs = staleAfterMs()): AgentRow | null {
+  if (typeof entry !== 'object' || entry === null) return null
+  const e = entry as Record<string, unknown>
+  const agent = str(e.name, 128)
+  if (!agent) return null
+  const v = verdictFromProfile({ last_active_ts: e.last_active_ts, retired_at: retired ? (str(e.retired_at) ?? 'unknown') : undefined }, now, staleMs)
+  const unread = typeof e.unread_count === 'number' && Number.isFinite(e.unread_count) ? e.unread_count : undefined
+  return {
+    project, agent, presence: v.status,
+    lastActive: v.lastActive, ageMs: v.ageMs, retiredAt: v.retiredAt,
+    unread, program: str(e.program, 64), taskDescription: str(e.task_description),
+    howToMessage: `agent-mail send_message(project_key="${project}", sender_name=<your registered agent>, to=["${agent}"], subject, body_md)` +
+      (v.status === 'retired' ? ' — retired: unretire_agent first, or nobody reads it' : '') +
+      '; if refused, request_contact first',
+  }
+}
+
+/** All agents across all non-archived pilot projects. Reads only. Throws if the project list itself is unreachable. */
+export async function agentList(now = Date.now()): Promise<AgentList> {
+  const projects = await pilotRead('resource://tooling/projects')
+  if (!projects.ok) throw new Error(`agent mail project list failed: ${projects.error.slice(0, 160)}`)
+  const rows = parseJson(projects.text)
+  if (!Array.isArray(rows)) throw new Error('agent mail project list unparseable')
+  const out: AgentList = { agents: [], failedProjects: [] }
+  for (const p of rows) {
+    const slug = str((p as Record<string, unknown> | null)?.slug, 120)
+    if (!slug) continue
+    try {
+      const dir = await pilotRead(`resource://agents/${encodeURIComponent(slug)}`)
+      const d = dir.ok ? parseJson(dir.text) as Record<string, unknown> | null : null
+      if (!d || typeof d !== 'object') { out.failedProjects.push({ project: slug, error: dir.ok ? 'unparseable directory' : dir.error.slice(0, 120) }); continue }
+      for (const a of Array.isArray(d.agents) ? d.agents : []) { const r = agentRowFromEntry(slug, a, false, now); if (r) out.agents.push(r) }
+      for (const a of Array.isArray(d.retired_agents) ? d.retired_agents : []) { const r = agentRowFromEntry(slug, a, true, now); if (r) out.agents.push(r) }
+    } catch (e) {
+      out.failedProjects.push({ project: slug, error: (e instanceof Error ? e.message : String(e)).slice(0, 120) })
+    }
+  }
+  const rank = { active: 0, stale: 1, retired: 2 } as const
+  out.agents.sort((a, b) => rank[a.presence] - rank[b.presence] || a.project.localeCompare(b.project) || a.agent.localeCompare(b.agent))
+  return out
+}
+
+export function formatAgentList(l: AgentList, opts: { includeRetired?: boolean } = {}): string {
+  const shown = opts.includeRetired ? l.agents : l.agents.filter((a) => a.presence !== 'retired')
+  const hidden = l.agents.length - shown.length
+  const lines = [`# agent list — ${shown.length} agent${shown.length === 1 ? '' : 's'}${hidden ? ` (+${hidden} retired hidden; pass include_retired)` : ''}`, '']
+  for (const a of shown) {
+    const age = a.ageMs !== undefined ? ` (${ageStr(a.ageMs)} ago)` : ''
+    lines.push(`- ${a.agent} @ ${a.project} — ${a.presence}${a.lastActive ? `, last active ${a.lastActive}${age}` : ''}${a.unread !== undefined ? `, unread ${a.unread}` : ''}${a.program ? `, ${a.program}` : ''}`)
+    if (a.taskDescription) lines.push(`  task: ${a.taskDescription}`)
+    lines.push(`  message: ${a.howToMessage}`)
+  }
+  if (!shown.length) lines.push('(no agents registered)')
+  for (const f of l.failedProjects) lines.push('', `! project ${f.project} unreadable: ${f.error}`)
+  lines.push('', 'Presence comes from last_active; registration tokens are never listed here (agent_presence needs the target\u2019s token for a full readout).')
+  return lines.join('\n')
 }

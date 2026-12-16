@@ -1,0 +1,17 @@
+$ agent_list  (live, default: retired hidden)
+
+# agent list — 0 agents (+6 retired hidden; pass include_retired)
+
+(no agents registered)
+
+Presence comes from last_active; registration tokens are never listed here (agent_presence needs the target’s token for a full readout).
+
+$ agent_list include_retired=true
+
+# agent list — 6 agents
+
+- cli-alpha @ tmp-agent-mail-cli-proof — retired, unread 1, pi
+  message: agent-mail send_message(project_key="tmp-agent-mail-cli-proof", sender_name=<your registered agent>, to=["cli-alpha"], subject, body_md) — retired: unretire_agent first, or nobody reads it; if refused, request_contact first
+- cli-beta @ tmp-agent-mail-cli-proof — retired, unread 1, pi
+  message: agent-mail send_message(project_key="tmp-agent-mail-cli-proof", sender_name=<your registered agent>, to=["cli-beta"], subject, body_md) — retired: unretire_agent first, or nobody reads it; if refused, request_contact first
+...
