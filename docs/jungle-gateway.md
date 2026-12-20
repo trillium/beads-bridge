@@ -411,3 +411,27 @@ only), behind the same OAuth gate, with its own audience
   the `/m2mini0/mcp` path in the public reverse proxy.
 - Not part of the `JUNGLE_LIVE=1` beads-bridge-only parity set in
   `src/routes/jungle-parity.test.ts`: the group carries only the shell tool.
+
+## Claude Duet doorway
+
+`/duet/mcp` (`src/routes/duet.ts`) is a scoped group door of the same shape as
+`/claude/mcp`: it proxies to the loopback group endpoint
+`http://127.0.0.1:8338/v0/groups/duet/mcp`, behind the same OAuth gate, with
+its own audience (`duetResource(BASE)` in `src/lib/oauth.ts`). Public connector
+address: `https://mcpjungle.trilliumsmith.com/duet/mcp`. It exists so Claude
+Duet sees a trimmed tool set instead of the whole gateway on `/jungle/mcp`.
+
+- The group's servers are gateway config, not code:
+  `~/.local/share/mcpjungle/duet/group-duet.json` on the gateway host, applied
+  with `mcpjungle update group -c <file>`; `mcpjungle get group duet` lists
+  the servers it holds now.
+- Discovery is served at `/.well-known/oauth-protected-resource/duet/mcp` and
+  `/.well-known/oauth-authorization-server/duet/mcp`; anonymous callers get the
+  RFC 9728 401 challenge pointing at that metadata.
+- Exact-audience isolation is covered by the all-pairs matrix in
+  `src/routes/scoped-doors.test.ts`.
+- Host-side prerequisites are operator work: create the `duet` group on the
+  gateway and allow the `/duet/mcp` path in the public reverse proxy.
+- Not part of the `JUNGLE_LIVE=1` beads-bridge-only parity set in
+  `src/routes/jungle-parity.test.ts`: the group carries other servers besides
+  `beads-bridge`.
