@@ -29,6 +29,7 @@ import {
   dozerResource,
   geminiResource,
   infinitaryResource,
+  m2mini0Resource,
   grantApproval,
   grokResource,
   jungleResource,
@@ -103,6 +104,9 @@ mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/claude/mcp', clau
 // Dozer front-door audience (resource https://host/dozer/mcp).
 const dozerProtectedHandler = protectedResourceHandler({ authServerUrls: [ISSUER], resourceUrl: dozerResource(BASE) })
 mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/dozer/mcp', dozerProtectedHandler)
+// Per-machine m2mini0 front-door audience (resource https://host/m2mini0/mcp).
+const m2mini0ProtectedHandler = protectedResourceHandler({ authServerUrls: [ISSUER], resourceUrl: m2mini0Resource(BASE) })
+mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/m2mini0/mcp', m2mini0ProtectedHandler)
 
 const authorizationHandler = (_req: Request, res: Response) => {
   res.json(buildAuthorizationServerMetadata(ISSUER))
@@ -127,6 +131,8 @@ oauthRouter.get('/.well-known/oauth-authorization-server/infinitary/mcp', author
 oauthRouter.get('/.well-known/oauth-authorization-server/claude/mcp', authorizationHandler)
 // Dozer front-door audience (resource https://host/dozer/mcp).
 oauthRouter.get('/.well-known/oauth-authorization-server/dozer/mcp', authorizationHandler)
+// Per-machine m2mini0 front-door audience (resource https://host/m2mini0/mcp).
+oauthRouter.get('/.well-known/oauth-authorization-server/m2mini0/mcp', authorizationHandler)
 
 // ── Dynamic client registration (RFC 7591, public clients) ──────────────────
 
