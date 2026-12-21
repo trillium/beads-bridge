@@ -1,6 +1,6 @@
-// Scoped group front doors (`/chatgpt/mcp`, `/grok/mcp`, `/gemini/mcp`):
-// gate matrix, wiring contract, and the live round-trip through the real
-// loopback MCPJungle group.
+// Scoped group front doors (`/chatgpt/mcp`, `/grok/mcp`, `/gemini/mcp`,
+// `/infinitary/mcp`, `/claude/mcp`, `/dozer/mcp`): gate matrix, wiring
+// contract, and the live round-trip through the real loopback MCPJungle group.
 //
 // One table-driven file rather than three near-identical ones: the three doors
 // share their mechanism (`src/lib/scoped-door.ts`), so the assertions that
@@ -11,8 +11,8 @@
 // Unit tests: FUNNEL_BASE=https://example.test bun test src/routes/scoped-doors.test.ts
 // (Importing a door pulls BASE from config, so FUNNEL_BASE must be set.)
 // Live tests need the loopback gateway (launchd com.mcpjungle.gateway) with the
-// `chatgpt`, `grok`, `gemini`, `infinitary` and `claude` tool groups registered, and run only with
-// JUNGLE_LIVE=1 — loopback only, never public.
+// `chatgpt`, `grok`, `gemini`, `infinitary`, `claude` and `dozer` tool groups registered, and run
+// only with JUNGLE_LIVE=1 — loopback only, never public.
 import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync } from 'node:fs'
@@ -23,6 +23,7 @@ import { BASE } from '../config'
 import {
   chatgptResource,
   claudeResource,
+  dozerResource,
   geminiResource,
   infinitaryResource,
   grokResource,
@@ -34,6 +35,7 @@ import {
 import { assertLoopbackUpstream } from '../lib/scoped-door'
 import { CHATGPT_UPSTREAM, chatgptRouter, verifyChatgptToken } from './chatgpt'
 import { CLAUDE_UPSTREAM, claudeRouter, verifyClaudeToken } from './claude'
+import { DOZER_UPSTREAM, dozerRouter, verifyDozerToken } from './dozer'
 import { GEMINI_UPSTREAM, geminiRouter, verifyGeminiToken } from './gemini'
 import { INFINITARY_UPSTREAM, infinitaryRouter, verifyInfinitaryToken } from './infinitary'
 import { GROK_UPSTREAM, grokRouter, verifyGrokToken } from './grok'
@@ -55,6 +57,10 @@ interface Door {
   verify: Verify
   resource: (base: string) => string
   router: express.Router
+  // The group holds only the beads-bridge server, so the live proof also
+  // asserts no other server's tools leak through it. The live proof for a
+  // group that carries other servers stops at a non-empty tools/list.
+  beadsBridgeOnly: boolean
 }
 
 const DOORS: Door[] = [
@@ -66,6 +72,7 @@ const DOORS: Door[] = [
     verify: verifyChatgptToken,
     resource: chatgptResource,
     router: chatgptRouter,
+    beadsBridgeOnly: true,
   },
   {
     name: 'grok',
@@ -75,6 +82,7 @@ const DOORS: Door[] = [
     verify: verifyGrokToken,
     resource: grokResource,
     router: grokRouter,
+    beadsBridgeOnly: true,
   },
   {
     name: 'gemini',
@@ -84,6 +92,7 @@ const DOORS: Door[] = [
     verify: verifyGeminiToken,
     resource: geminiResource,
     router: geminiRouter,
+    beadsBridgeOnly: true,
   },
   {
     name: 'infinitary',
@@ -93,6 +102,7 @@ const DOORS: Door[] = [
     verify: verifyInfinitaryToken,
     resource: infinitaryResource,
     router: infinitaryRouter,
+    beadsBridgeOnly: false,
   },
   {
     name: 'claude',
@@ -102,6 +112,17 @@ const DOORS: Door[] = [
     verify: verifyClaudeToken,
     resource: claudeResource,
     router: claudeRouter,
+    beadsBridgeOnly: false,
+  },
+  {
+    name: 'dozer',
+    path: '/dozer/mcp',
+    upstream: DOZER_UPSTREAM,
+    file: 'src/routes/dozer.ts',
+    verify: verifyDozerToken,
+    resource: dozerResource,
+    router: dozerRouter,
+    beadsBridgeOnly: false,
   },
 ]
 
@@ -116,6 +137,7 @@ const AUDIENCES: { name: string; resource: (base: string) => string }[] = [
   { name: 'gemini', resource: geminiResource },
   { name: 'infinitary', resource: infinitaryResource },
   { name: 'claude', resource: claudeResource },
+  { name: 'dozer', resource: dozerResource },
 ]
 
 // ── Audience isolation (the boundary that must never widen) ────────────────
@@ -244,6 +266,11 @@ describe('discovery serves every scoped audience', { timeout: 30000 }, () => {
       }
     })
   })
+  it('the OAuth server grants every door its own resource as an audience', () => {
+    for (const door of DOORS) {
+      assert.equal(normalizeResource(BASE, door.resource(BASE)), `${BASE}${door.path}`, `${door.path} must be grantable`)
+    }
+  })
   it('an unknown audience is still not a resource (the list did not become a prefix match)', async () => {
     assert.equal(normalizeResource(BASE, `${BASE}/grok/mcp`), `${BASE}/grok/mcp`)
     assert.equal(normalizeResource(BASE, `${BASE}/grok/mcp/`), `${BASE}/grok/mcp`)
@@ -276,7 +303,7 @@ async function rpc(url: string, body: unknown, token?: string, sessionId?: strin
 }
 
 describe('scoped front doors live (needs JUNGLE_LIVE=1 + loopback gateway)', () => {
-  it('401 challenge without a token, then the door’s own audience reaches its beads-bridge-only group', { timeout: 180000 }, async () => {
+  it('401 challenge without a token, then the door’s own audience reaches its own group', { timeout: 180000 }, async () => {
     // node:test skip options are not honored by every runner (bun runs the
     // body anyway), so guard here: without an explicit opt-in this is a
     // trivial pass on machines with no gateway.
@@ -335,6 +362,7 @@ describe('scoped front doors live (needs JUNGLE_LIVE=1 + loopback gateway)', () 
         const tools = listed.json?.result?.tools as Array<{ name: string }>
         assert.ok(Array.isArray(tools), `no tools array for ${door.path}: ${JSON.stringify(listed.json)?.slice(0, 300)}`)
         assert.ok(tools.length > 0, `${door.name} group must not be empty`)
+        if (!door.beadsBridgeOnly) continue
         assert.ok(
           tools.every((t) => t.name.startsWith('beads-bridge__')),
           `${door.name} group is beads-bridge-only: ${tools.map((t) => t.name).slice(0, 5).join(', ')}`,
