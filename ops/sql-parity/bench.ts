@@ -57,11 +57,18 @@ if (what === 'bundle') {
   // Several words, an id-looking query and a token holding a LIKE wildcard
   // each take a different branch of the search predicate. "store guard" and
   // "agent work" matched more than 1500 open beads in one store (brain, task),
-  // where SQL used to decline. A fallback fails the run: bd then answered both
-  // sides, so "identical" proves nothing about SQL.
-  const qs = process.argv.slice(3)
-  for (const q of qs.length ? qs : ['bridge', 'beads bridge', 'sql reader login', 'retrieval search timeout fallback', 'beads-bridge', 'brain_unified', 'Résumé', 'store guard', 'agent work']) {
-    const r = await compare(`retrieval_search(${JSON.stringify(q)}) all stores`, () => federatedSearch(q, { perStore: 20, limit: 30 }), (r) => JSON.stringify(r))
+  // where SQL used to decline. A status changes the plan Dolt picks, so the
+  // default set repeats some queries with one. A fallback fails the run: bd then
+  // answered both sides, so "identical" proves nothing about SQL.
+  const args = process.argv.slice(3)
+  const status = args.find((a) => a.startsWith('status='))?.slice('status='.length)
+  const qs = args.filter((a) => !a.startsWith('status='))
+  const plain = ['bridge', 'beads bridge', 'sql reader login', 'retrieval search timeout fallback', 'beads-bridge', 'brain_unified', 'Résumé', 'store guard', 'agent work']
+  const cases: { q: string; status?: string }[] = (qs.length ? qs : plain).map((q) => ({ q, status }))
+  if (!args.length) cases.push({ q: 'store guard', status: 'open' }, { q: 'bridge', status: 'open' }, { q: 'beads-bridge', status: 'open' }, { q: 'store guard', status: 'closed' })
+  for (const c of cases) {
+    const label = `retrieval_search(${JSON.stringify(c.q)}${c.status ? `, status ${c.status}` : ''}) all stores`
+    const r = await compare(label, () => federatedSearch(c.q, { status: c.status, perStore: 20, limit: 30 }), (r) => JSON.stringify(r))
     if (!r.identical || r.fallbacks > 0) failed = true
   }
 }
