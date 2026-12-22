@@ -44,6 +44,7 @@ import { INFINITARY_UPSTREAM, infinitaryRouter, verifyInfinitaryToken } from './
 import { M2MINI0_UPSTREAM, m2mini0Router, verifyM2mini0Token } from './m2mini0'
 import { DUET_UPSTREAM, duetRouter, verifyDuetToken } from './duet'
 import { GROK_UPSTREAM, grokRouter, verifyGrokToken } from './grok'
+import { verifySearchToken } from './search'
 import { oauthRouter } from './oauth'
 
 const root = join(__dirname, '..', '..')
@@ -171,8 +172,16 @@ const AUDIENCES: { name: string; resource: (base: string) => string }[] = [
 
 // ── Audience isolation (the boundary that must never widen) ────────────────
 
+// /search/mcp is not a door (it serves the bridge's own search_everywhere,
+// not a gateway group), but its OAuth gate is the same exact-audience check,
+// so it takes the same matrix.
+const GATES: Pick<Door, 'name' | 'path' | 'verify' | 'resource'>[] = [
+  ...DOORS,
+  { name: 'search', path: '/search/mcp', verify: verifySearchToken, resource: searchResource },
+]
+
 describe('scoped door gates accept exactly one audience', () => {
-  for (const door of DOORS) {
+  for (const door of GATES) {
     it(`${door.name}: accepts its own audience`, () => {
       const pair = mintTokenPair(`${door.name}-scoped`, ['mcp'], door.resource(BASE))
       const auth = door.verify(pair.accessToken)

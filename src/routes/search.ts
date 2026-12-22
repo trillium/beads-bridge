@@ -39,7 +39,10 @@ import {
   searchEverywhere,
   type SearchEverywhereInput,
 } from '../lib/search-everywhere'
-import { isLoopbackServiceCall } from './mcp'
+import { withActivity } from '../lib/activity'
+import { withFollowonScope } from '../lib/followons'
+import { HEARTBEAT_CALLER_ANONYMOUS, HEARTBEAT_CALLER_LOOPBACK } from '../lib/heartbeat'
+import { isLoopbackServiceCall, logLoopbackBearerMismatch } from './mcp'
 
 export const mountOrder = -12
 export const SEARCH_PATH = '/search/mcp'
@@ -97,15 +100,26 @@ const authedSearchHandler = withCredentialDiagnosis(withMcpAuth(
   },
 ))
 
-const bareChain = withTelemetry((fetchReq) => withCompatRequest(fetchReq).then((r) => searchHandler(r)))
-const authedChain = withTelemetry((fetchReq) => withCompatRequest(fetchReq).then((r) => authedSearchHandler(r)))
+// withActivity puts each call on /live as /mcp's calls are. The follow-on
+// scope only names the caller for it: this endpoint's tool reads no scope and
+// its answers carry no footer.
+const bareChain = withFollowonScope(
+  withActivity(withTelemetry((fetchReq) => withCompatRequest(fetchReq).then((r) => searchHandler(r)))),
+  () => HEARTBEAT_CALLER_LOOPBACK,
+)
+const authedChain = withFollowonScope(
+  withActivity(withTelemetry((fetchReq) => withCompatRequest(fetchReq).then((r) => authedSearchHandler(r)))),
+  (bearer) => (bearer ? (lookupAccess(bearer)?.clientId ?? HEARTBEAT_CALLER_ANONYMOUS) : HEARTBEAT_CALLER_ANONYMOUS),
+)
 
 // The loopback branch lives here, as on /mcp, because withMcpAuth sees only
 // the Fetch request and so cannot check the socket peer.
 searchRouter.all(SEARCH_PATH, async (req: Request, res: Response) => {
   const service = isLoopbackServiceCall(req)
   try {
-    await sendFetchResponse(res, await (service ? bareChain : authedChain)(toFetchRequest(req)))
+    const out = await (service ? bareChain : authedChain)(toFetchRequest(req))
+    if (!service) logLoopbackBearerMismatch(req, out.status, SEARCH_PATH, 're-register the gateway bearer (ops/jungle-register-bearer.sh re-registers search too), see docs/search-everywhere.md')
+    await sendFetchResponse(res, out)
   } catch {
     res.status(500).json({ error: 'search handler failed' })
   }

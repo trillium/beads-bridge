@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import express from 'express'
 import { BASE, toolKey } from '../config'
 import { audienceResources, mcpResource, mintTokenPair, normalizeResource, searchResource } from '../lib/oauth'
+import { recentEvents, resetActivity } from '../lib/activity'
 import { mcpRouter } from './mcp'
 import { oauthRouter } from './oauth'
 import { SEARCH_PATH, searchRouter } from './search'
@@ -114,6 +115,24 @@ describe('/search/mcp gates', () => {
     assert.equal(r.status, 401)
   })
 
+  it('logs the jungle-bearer-mismatch marker for a rejected loopback bearer, as /mcp does', async () => {
+    const base = await bridge()
+    const logged: string[] = []
+    const log = console.log
+    console.log = (...a: unknown[]) => void logged.push(a.join(' '))
+    try {
+      // A key from before a rotation, sent by the gateway on loopback.
+      assert.equal((await rpc(`${base}${SEARCH_PATH}`, INIT, bearer('bk_before_rotation'))).status, 401)
+      // The same bearer forwarded from outside is not the gateway: no marker.
+      assert.equal((await rpc(`${base}${SEARCH_PATH}`, INIT, { ...bearer('bk_before_rotation'), ...FORWARDED })).status, 401)
+    } finally {
+      console.log = log
+    }
+    const marks = logged.filter((l) => l.includes('jungle-bearer-mismatch'))
+    assert.equal(marks.length, 1, logged.join('\n'))
+    assert.match(marks[0], /jungle-bearer-mismatch 401 POST \/search\/mcp — .*ops\/jungle-register-bearer\.sh/)
+  })
+
   it('a search token never opens /mcp', async () => {
     const base = await bridge()
     const pair = mintTokenPair('search-only', ['mcp'], searchResource(BASE))
@@ -160,6 +179,7 @@ describe('/search/mcp answers a call', () => {
     try {
       const base = await bridge()
       const url = `${base}${SEARCH_PATH}`
+      resetActivity()
       const init = await rpc(url, INIT, bearer(toolKey))
       const call = await rpc(url, {
         jsonrpc: '2.0',
@@ -172,6 +192,11 @@ describe('/search/mcp answers a call', () => {
       assert.match(text, /^# search everywhere — "zebra crossing"/)
       assert.ok(text.includes('## Beads — not asked (sections named only infinitary)'), text)
       assert.ok(text.includes('## Infinitary (tasks 0, cards 0, knowledge 0)'), text)
+      // The call shows on /live like a /mcp call, named for the gateway caller.
+      const calls = recentEvents().filter((e) => e.tool === 'search_everywhere')
+      assert.equal(calls.length, 1, JSON.stringify(recentEvents()))
+      assert.equal(calls[0].caller, 'loopback-local')
+      assert.equal(calls[0].outcome, 'ok')
     } finally {
       if (was === undefined) delete process.env.BRIDGE_SEARCH_INFINITARY_UPSTREAM
       else process.env.BRIDGE_SEARCH_INFINITARY_UPSTREAM = was

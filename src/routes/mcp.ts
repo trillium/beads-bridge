@@ -1819,15 +1819,22 @@ const scopedAuthedHandler = withFollowonScope(
 // A rejected loopback bearer is logged with a searchable marker — the
 // gateway has no refresh logic, so a future mismatch must fail loudly in
 // the bridge log, never as a mystery 401 (see docs/jungle-gateway.md).
+/**
+ * Logs the searchable marker for a bearer the gateway sent on a direct
+ * loopback socket that the gate refused. Shared by /mcp and /search/mcp, the
+ * two endpoints the gateway calls with the service key.
+ */
+export function logLoopbackBearerMismatch(req: Request, status: number, path: string, fix: string): void {
+  if (status !== 401 || !String(req.headers?.authorization ?? '').startsWith('Bearer ')) return
+  if (!LOOPBACK.test(socketPeer(req)) || hasForwardMarkers(req)) return
+  console.log(`${new Date().toISOString()} jungle-bearer-mismatch 401 POST ${path} — loopback bearer rejected (service-key mismatch or expired OAuth token); ${fix}`)
+}
+
 mcpRouter.all('/mcp', async (req: Request, res: Response) => {
   const service = isLoopbackServiceCall(req)
   try {
     const out = await (service ? scopedBareHandler : scopedAuthedHandler)(toFetchRequest(req))
-    if (!service && out.status === 401 && String(req.headers?.authorization ?? '').startsWith('Bearer ')) {
-      if (LOOPBACK.test(socketPeer(req)) && !hasForwardMarkers(req)) {
-        console.log(`${new Date().toISOString()} jungle-bearer-mismatch 401 POST /mcp — loopback bearer rejected (service-key mismatch or expired OAuth token); re-register the gateway bearer, see docs/jungle-gateway.md`)
-      }
-    }
+    if (!service) logLoopbackBearerMismatch(req, out.status, '/mcp', 're-register the gateway bearer, see docs/jungle-gateway.md')
     await sendFetchResponse(res, out)
   } catch {
     res.status(500).json({ error: 'handler failed' })
