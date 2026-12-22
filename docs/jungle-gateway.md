@@ -446,3 +446,22 @@ Duet sees a trimmed tool set instead of the whole gateway on `/jungle/mcp`.
   `beads-bridge`.
 - Its `fleet-shell` server is the fleet shell (`docs/fleet-shell.md`): per
   computer `run` and background-job tools, plus the fleet-wide `recent_jobs`.
+
+## Search server (`search`)
+
+`/search/mcp` (`src/routes/search.ts`) is not a door: it is the bridge's own
+second MCP endpoint, serving only `search_everywhere`
+(docs/search-everywhere.md). The gateway reaches it as a downstream server
+named `search`, with the same loopback service key as `beads-bridge`, and only
+the `claude` and `duet` groups include it, so their clients see
+`search__search_everywhere` while the beads-bridge-only `chatgpt`, `grok` and
+`gemini` groups do not.
+
+- Register it and add it to the two groups with `ops/jungle-register-search.sh`
+  (after the bridge that serves `/search/mcp` is deployed); the script checks
+  the group split over each group's MCP endpoint and is safe to re-run.
+- Its Infinitary half calls back into this gateway's `infinitary` group on
+  loopback, the same upstream as `/infinitary/mcp`.
+- `JUNGLE_LIVE=1` runs of `src/routes/jungle-parity.test.ts` assert that
+  claude and duet list `search__search_everywhere` and chatgpt, grok and
+  gemini do not.

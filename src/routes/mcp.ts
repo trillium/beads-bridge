@@ -38,7 +38,7 @@ import { editBead } from '../lib/edit'
 import { PRIORITY_INPUT_HELP, parsePriority, priorityLabelError } from '../lib/priority'
 import { formatWhoami, loadProfile, readWhoamiNotes, serverVersion, updateProfile } from '../lib/whoami'
 import { appendPersonality, editPersonalitySection, ensurePersonality, loadPersonality, savePersonality, PERSONALITY_MAX_CHARS } from '../lib/personality'
-import { backendCommit, BRIDGE_OP_NAMES, captureToolSurface, capabilitiesSince, capabilityStatus, formatBridgeInfo, isSemver, liveToolSurface, loadManifest, schemaHash, setLiveToolSurface, startSessionDescription, whoamiDescription } from '../lib/capabilities'
+import { backendCommit, BRIDGE_OP_NAMES, captureToolSurface, capabilitiesSince, capabilityStatus, formatBridgeInfo, isSemver, liveToolSurface, loadManifest, onMainEndpoint, schemaHash, setLiveToolSurface, startSessionDescription, whoamiDescription } from '../lib/capabilities'
 import { formatCapabilitiesSummary } from '../lib/start-session'
 import { findWildcard, formatWildcardDescribe, formatWildcardInvoke, formatWildcardList, formatWildcardSearch, formatWildcardUnknownDescribe, invokeWildcard, searchWildcards } from '../lib/wildcard'
 import { checkSurface, extractRecordedTriple, formatSurfaceCheck, latestFeedbackFilename, readFeedbackRecord } from '../lib/surface-compare'
@@ -869,6 +869,7 @@ const registerBridgeTools = (rawServer: McpServer): void => {
       return ok([
         `# capability_status — ${e.id}`, ``,
         `${e.title} (op: ${e.op}) — ${state} (backend v${r.liveInBackend})`,
+        ...(onMainEndpoint(e) ? [] : [`served on ${e.endpoint}, not on this endpoint`]),
         ...(e.beads?.length ? [`originating beads: ${e.beads.join(', ')}`] : []),
       ].join('\n'))
     },
@@ -889,7 +890,7 @@ const registerBridgeTools = (rawServer: McpServer): void => {
       if (!rows.length) return ok(`# capabilities_since ${clean}\n\nNothing newer — your schema matches the backend.`)
       return ok([
         `# capabilities_since ${clean} — ${rows.length} newer`, ``,
-        ...rows.map((e) => `- ${e.id} (${e.title}, op: ${e.op}) — since ${e.changed ?? e.introduced}`),
+        ...rows.map((e) => `- ${e.id} (${e.title}, op: ${e.op}) — since ${e.changed ?? e.introduced}${onMainEndpoint(e) ? '' : ` — served on ${e.endpoint}, not on this endpoint`}`),
       ].join('\n'))
     },
   )

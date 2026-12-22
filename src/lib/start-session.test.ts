@@ -73,6 +73,15 @@ describe('capabilitiesDelta', () => {
     assert.deepEqual([d.added, d.removed, d.changed], [[], [], []])
     assert.equal(d.refreshRequired, false)
   })
+  // search_everywhere is served on /search/mcp only (never /mcp), so a /mcp
+  // client must not be told its refresh would bring it.
+  it('leaves out ops served on another endpoint', () => {
+    const m = loadManifest()
+    assert.equal(m.capabilities.find((c) => c.op === 'search_everywhere')?.endpoint, '/search/mcp')
+    const d = capabilitiesDelta(m, '1.13.0', '1.14.0')
+    assert.equal(d.status, 'delta')
+    assert.ok(!d.added.includes('search_everywhere'), `added: ${d.added.join(', ')}`)
+  })
   it('says plainly when history is absent or the version is malformed', () => {
     const early = capabilitiesDelta(SYNTH, '0.2.0', '1.9.0')
     assert.equal(early.status, 'unknown')

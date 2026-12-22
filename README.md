@@ -100,6 +100,8 @@ Tools registered in `src/routes/mcp.ts` (47 total), grouped:
 - Projects/relay: `relay_resolve_project`, `relay_list_projects`, `relay_capture`, `project_edit`, `relay_upsert_task`, `relay_dispatch_request`, `relay_verify`, `relay_flow`, `relay_catchup`, `relay_attention_next`, `relay_status`
 - Meta: `start_session`, `whoami`, `bridge_info`, `capability_status`, `capabilities_since`, `identity_update`, `scratchpad`, `timeout_probe`, `heartbeat`, `agent_presence`, `agent_list`, `store_health`, `voice_confirm` (finishes a call the voice guard paused; docs/voice-guard.md)
 
+`search_everywhere` (Beads and Infinitary in one call) is served on a second endpoint, `/search/mcp`, never on `/mcp`, and reaches only the gateway's claude and duet groups (docs/search-everywhere.md).
+
 Shipped capabilities are also tracked in `capabilities.json` (manifest v2) — a capability lands only with implementation + tests + manifest entry + changelog/version together.
 
 Behind the loopback gateway these appear as `beads-bridge__<name>`; the sibling `firstmate_mcp` server contributes `firstmate_mcp__<name>` (19 tools, owned by the firstmate repo).
@@ -127,6 +129,7 @@ Notes:
 ## Docs
 
 - `docs/jungle-gateway.md` — MCPJungle ↔ bridge wiring (registration, prefixes, counts, boundaries)
+- `docs/search-everywhere.md` — `search_everywhere` on `/search/mcp`: the two halves, gates and gateway registration
 - `docs/jungle-gateway-refresh.md` — ChatGPT connector refresh runbook (staleness lives in the client session)
 - `docs/projects.md` — project-bead conventions and project MCP ops
 - `docs/telemetry.md` — MCP telemetry storage, retention, query recipes

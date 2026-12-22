@@ -9,6 +9,7 @@ import {
   type CapabilityManifest,
   compareSemver,
   isSemver,
+  onMainEndpoint,
 } from './capabilities'
 
 // Agent-facing contract (task-lwckw / task-hdiyo). Keep the whole
@@ -57,9 +58,12 @@ export function capabilitiesDelta(m: CapabilityManifest, clientVersion: string, 
     return { status: 'unknown', reason: `manifest history starts at ${earliest}; nothing recorded for ${v}`, ...empty, refreshRequired: compareSemver(v, liveVersion) !== 0 }
   }
   const newer = (x: string | undefined) => x != null && compareSemver(x, v) > 0
-  const removed = m.capabilities.filter((c) => newer(c.removed) && !newer(c.introduced))
-  const added = m.capabilities.filter((c) => newer(c.introduced) && !c.removed)
-  const changed = m.capabilities.filter((c) => newer(c.changed) && !newer(c.introduced) && !c.removed)
+  // This delta tells a /mcp client what its refresh would bring; an op served
+  // on another endpoint never reaches its tools/list.
+  const caps = m.capabilities.filter(onMainEndpoint)
+  const removed = caps.filter((c) => newer(c.removed) && !newer(c.introduced))
+  const added = caps.filter((c) => newer(c.introduced) && !c.removed)
+  const changed = caps.filter((c) => newer(c.changed) && !newer(c.introduced) && !c.removed)
   const differs = compareSemver(v, liveVersion) !== 0
   return { status: 'delta', added: ids(added), removed: ids(removed), changed: ids(changed), refreshRequired: differs }
 }

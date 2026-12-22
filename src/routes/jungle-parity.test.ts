@@ -164,6 +164,29 @@ it('full gateway deals every bridge-direct tool (beads-bridge__*)', { timeout: 1
     assertParity(direct, strip(gateway, 'beads-bridge__'), 'jungle full gateway')
   })
 
+// search_everywhere is served on the bridge's /search/mcp, registered on the
+// gateway as its own server (ops/jungle-register-search.sh), and only the
+// claude and duet groups include it.
+const SEARCH_GROUPS = ['claude', 'duet'] as const
+const isSearchEverywhere = (n: string): boolean => n === 'search_everywhere' || n.endsWith('__search_everywhere')
+
+for (const group of SCOPED_GROUPS) {
+  it(`${group} group does not list search_everywhere`, { timeout: 120000 }, async () => {
+    if (!process.env.JUNGLE_LIVE) return
+    const tools = await listTools(groupEndpoint(group))
+    assert.ok(tools.length > 0, `${group} group listed nothing`)
+    assert.deepEqual(tools.filter(isSearchEverywhere), [], `${group} group must not list search_everywhere`)
+  })
+}
+
+for (const group of SEARCH_GROUPS) {
+  it(`${group} group lists search__search_everywhere`, { timeout: 120000 }, async () => {
+    if (!process.env.JUNGLE_LIVE) return
+    const tools = await listTools(groupEndpoint(group))
+    assert.deepEqual(tools.filter(isSearchEverywhere), ['search__search_everywhere'], `${group} group must list search__search_everywhere`)
+  })
+}
+
 for (const group of SCOPED_GROUPS) {
   it(`${group} group deals every bridge-direct tool and nothing else`, { timeout: 120000 }, async () => {
     if (!process.env.JUNGLE_LIVE) return

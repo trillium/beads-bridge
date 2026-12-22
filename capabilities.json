@@ -1,5 +1,5 @@
 {
-  "manifestVersion": 10,
+  "manifestVersion": 11,
   "note": "Source of truth for shipped Beads Bridge MCP capabilities. A capability is shipped only when implementation + tests + this entry + changelog/version land coherently. See task-qgplz.",
   "capabilities": [
     {
@@ -412,6 +412,20 @@
       "op": "agent_list",
       "introduced": "1.13.0",
       "beads": ["task-dglgi2", "inbox-ne9t"]
+    },
+    {
+      "id": "search_everywhere",
+      "title": "Search Beads and Infinitary at once",
+      "op": "search_everywhere",
+      "introduced": "1.14.0",
+      "endpoint": "/search/mcp",
+      "params": [
+        { "name": "query", "type": "string", "description": "Words to look for in Beads and Infinitary." },
+        { "name": "limit", "type": "number", "description": "Rows per section (default 10, max 30)." },
+        { "name": "status", "type": "open|closed|all", "description": "Keep rows with exactly this status (default all)." },
+        { "name": "updated_after", "type": "string", "description": "Exclusive lower bound on update time. RFC3339 UTC or YYYY-MM-DD (UTC midnight). Narrows beads and Infinitary cards." },
+        { "name": "sections", "type": "array of beads|infinitary", "description": "Which halves to ask (default both)." }
+      ]
     }
   ]
 }

@@ -11,11 +11,11 @@
 // - `/.well-known/*`, `/oauth/*` — public by design (connector setup:
 //   discovery, dynamic registration, approval, token exchange).
 // - `/mcp`, `/jungle/mcp`, `/chatgpt/mcp`, `/grok/mcp`, `/gemini/mcp`,
-//   `/infinitary/mcp`, `/claude/mcp`, `/dozer/mcp`, `/m2mini0/mcp`, `/duet/mcp` — public by design at this layer; the bearer credential is enforced
+//   `/infinitary/mcp`, `/claude/mcp`, `/dozer/mcp`, `/m2mini0/mcp`, `/duet/mcp`, `/search/mcp` — public by design at this layer; the bearer credential is enforced
 //   downstream (`withMcpAuth(required: true)` with exact-audience checks in
 //   `src/routes/mcp.ts` / `src/routes/jungle.ts` / `src/routes/chatgpt.ts` /
 //   `src/routes/grok.ts` / `src/routes/gemini.ts` / `src/routes/infinitary.ts` / `src/routes/claude.ts` /
-//   `src/routes/dozer.ts` / `src/routes/m2mini0.ts` / `src/routes/duet.ts`).
+//   `src/routes/dozer.ts` / `src/routes/m2mini0.ts` / `src/routes/duet.ts` / `src/routes/search.ts`).
 // - Every other route requires a valid bearer credential (a live OAuth
 //   access token from `lookupAccess`, either audience, or the existing
 //   `toolKey` service credential) — from anywhere, Funnel included. This
@@ -104,6 +104,7 @@ export function classifyIngress(req: Request): IngressVerdict {
     p === '/dozer/mcp' ||
     p === '/m2mini0/mcp' ||
     p === '/duet/mcp' ||
+    p === '/search/mcp' ||
     p.startsWith('/.well-known/') ||
     p.startsWith('/oauth/')
   ) {

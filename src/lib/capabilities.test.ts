@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import {
   backendCommit,
   BRIDGE_OP_NAMES,
+  captureToolSurface,
   capabilitiesSince,
   capabilityStatus,
   compareSemver,
@@ -24,6 +25,7 @@ import {
 } from './capabilities'
 import { serverVersion } from './whoami'
 import '../routes/mcp' // installs the captured live tool surface (needs FUNNEL_BASE)
+import { registerSearchTools } from '../routes/search'
 
 const MCP_SRC = readFileSync(join(__dirname, '..', 'routes', 'mcp.ts'), 'utf8')
 
@@ -32,6 +34,9 @@ function registeredOps(): string[] {
   for (const m of MCP_SRC.matchAll(/registerTool\(\s*'([^']+)'/g)) names.add(m[1])
   return [...names].sort()
 }
+
+// /search/mcp's one tool, as its tools/list shows it.
+const searchOps = (): string[] => captureToolSurface(registerSearchTools as Parameters<typeof captureToolSurface>[0]).map((t) => t.name).sort()
 
 describe('manifest', () => {
   it('loads with numeric version and unique semver-valid entries', () => {
@@ -46,7 +51,13 @@ describe('manifest', () => {
   })
   it('stays in sync with registerTool calls in mcp.ts', () => {
     const m = loadManifest()
-    assert.deepEqual(registeredOps(), m.capabilities.map((c) => c.op).sort())
+    assert.deepEqual(registeredOps(), m.capabilities.filter((c) => c.endpoint == null).map((c) => c.op).sort())
+  })
+  it('names /search/mcp as the endpoint of exactly the ops that endpoint registers', () => {
+    const m = loadManifest()
+    assert.deepEqual(searchOps(), ['search_everywhere'])
+    assert.deepEqual(m.capabilities.filter((c) => c.endpoint === '/search/mcp').map((c) => c.op).sort(), searchOps())
+    assert.deepEqual(m.capabilities.filter((c) => c.endpoint != null && c.endpoint !== '/search/mcp'), [])
   })
   it('BRIDGE_OP_NAMES (footer + hash input) matches registerTool calls', () => {
     assert.deepEqual([...BRIDGE_OP_NAMES].sort(), registeredOps())
@@ -136,7 +147,7 @@ describe('capabilitiesSince', () => {
   it('returns only newer entries and rejects non-semver', () => {
     const m = loadManifest()
     const rows = capabilitiesSince(m, '1.0.0').map((c) => c.id).sort()
-    assert.deepEqual(rows, ['agent_list', 'agent_presence', 'bead_batch_create', 'bead_comment', 'bead_connections', 'bead_create', 'bead_decision', 'bead_edit', 'bead_feedback', 'bead_label', 'bead_note', 'bead_show', 'beads_bundle', 'bridge_info', 'capabilities_since', 'capability', 'capability_status', 'feedback_edit', 'heartbeat', 'personality_append', 'personality_read', 'personality_replace', 'personality_section_edit', 'project_edit', 'query_store', 'random', 'relay_capture', 'relay_dispatch_request', 'relay_flow', 'relay_upsert_task', 'relay_verify', 'retrieval_activity', 'retrieval_claimed', 'retrieval_search', 'retrieval_snapshot', 'start_session', 'store_health', 'tool_surface_check', 'voice_confirm', 'whoami'])
+    assert.deepEqual(rows, ['agent_list', 'agent_presence', 'bead_batch_create', 'bead_comment', 'bead_connections', 'bead_create', 'bead_decision', 'bead_edit', 'bead_feedback', 'bead_label', 'bead_note', 'bead_show', 'beads_bundle', 'bridge_info', 'capabilities_since', 'capability', 'capability_status', 'feedback_edit', 'heartbeat', 'personality_append', 'personality_read', 'personality_replace', 'personality_section_edit', 'project_edit', 'query_store', 'random', 'relay_capture', 'relay_dispatch_request', 'relay_flow', 'relay_upsert_task', 'relay_verify', 'retrieval_activity', 'retrieval_claimed', 'retrieval_search', 'retrieval_snapshot', 'search_everywhere', 'start_session', 'store_health', 'tool_surface_check', 'voice_confirm', 'whoami'])
     assert.deepEqual(capabilitiesSince(m, '9.9.9'), [])
     assert.throws(() => capabilitiesSince(m, '1.0'), /not semver/)
   })

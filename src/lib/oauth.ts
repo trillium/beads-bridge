@@ -98,7 +98,8 @@ export function validateCimdDoc(clientId: string, doc: unknown): { ok: boolean; 
 // client asks for anything else (RFC 8707 audience binding). All entries are
 // returned verbatim so each gate can enforce exact-audience equality: a token
 // minted for one audience never opens another (/mcp, /jungle/mcp, and the
-// scoped group doors /chatgpt/mcp, /grok/mcp, /gemini/mcp, /infinitary/mcp, /claude/mcp, /dozer/mcp, /m2mini0/mcp, /duet/mcp).
+// scoped group doors /chatgpt/mcp, /grok/mcp, /gemini/mcp, /infinitary/mcp, /claude/mcp, /dozer/mcp, /m2mini0/mcp, /duet/mcp,
+// and the bridge's own second endpoint /search/mcp).
 //
 // One source of truth on purpose: `normalizeResource` and the
 // `invalid_target` rejection both read this list, so a door cannot be mounted
@@ -116,6 +117,7 @@ export function audienceResources(base: string): string[] {
     `${bare}/dozer/mcp`,
     `${bare}/m2mini0/mcp`,
     `${bare}/duet/mcp`,
+    `${bare}/search/mcp`,
   ]
 }
 
@@ -199,6 +201,14 @@ export function m2mini0Resource(base: string): string {
 // src/routes/duet.ts). A distinct audience so duet tokens never cross-accept.
 export function duetResource(base: string): string {
   return `${base.replace(/\/$/, '')}/duet/mcp`
+}
+
+// search_everywhere endpoint resource: the bridge's second small MCP
+// endpoint (see src/routes/search.ts), served by the bridge itself rather
+// than proxied to a gateway group. A distinct audience so a /mcp token, or
+// any door's, never opens it, and a search token never opens /mcp.
+export function searchResource(base: string): string {
+  return `${base.replace(/\/$/, '')}/search/mcp`
 }
 
 export function parseScope(scope: string | undefined): string[] | null {

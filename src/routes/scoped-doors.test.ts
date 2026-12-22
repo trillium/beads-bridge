@@ -28,6 +28,7 @@ import {
   infinitaryResource,
   m2mini0Resource,
   duetResource,
+  searchResource,
   grokResource,
   jungleResource,
   mcpResource,
@@ -164,6 +165,8 @@ const AUDIENCES: { name: string; resource: (base: string) => string }[] = [
   { name: 'dozer', resource: dozerResource },
   { name: 'm2mini0', resource: m2mini0Resource },
   { name: 'duet', resource: duetResource },
+  // Not a door: the bridge's own /search/mcp endpoint (src/routes/search.ts).
+  { name: 'search', resource: searchResource },
 ]
 
 // ── Audience isolation (the boundary that must never widen) ────────────────
@@ -236,7 +239,7 @@ describe('scoped door wiring (source contract)', () => {
     const lib = readFileSync(join(root, 'src/lib/oauth.ts'), 'utf8')
     const fn = /export function audienceResources\(base: string\): string\[\] \{([\s\S]*?)\n\}/.exec(lib)
     assert.ok(fn, 'audienceResources must exist')
-    for (const path of ['/mcp', '/jungle/mcp', '/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp', '/claude/mcp', '/m2mini0/mcp', '/duet/mcp']) {
+    for (const path of ['/mcp', '/jungle/mcp', '/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp', '/claude/mcp', '/m2mini0/mcp', '/duet/mcp', '/search/mcp']) {
       assert.ok(fn[1].includes(`\${bare}${path}`), `audienceResources must carry ${path}`)
     }
     assert.ok(
