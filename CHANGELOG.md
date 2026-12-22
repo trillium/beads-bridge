@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0.0
+
+- **Breaking: connector sign-in and the connector doors move to Pomerium.**
+  The bridge no longer serves an OAuth server (`/oauth/*`, `/.well-known/oauth-*`),
+  the tailnet QR approval listener (port 3738), or the doors `/jungle/mcp`,
+  `/chatgpt/mcp`, `/grok/mcp`, `/gemini/mcp`, `/infinitary/mcp`,
+  `/claude/mcp`, `/dozer/mcp`, `/duet/mcp` and `/m2mini0/mcp`. Pomerium
+  (Core 0.34.4) signs connectors in and routes each door, with its own
+  policy, over the tailnet to the MCP Jungle endpoint the old door used
+  (`ops/pomerium/`: `doors.tsv`, `render.py`, env example, systemd drop-in;
+  docs/pomerium-door.md). `/mcp` and `/search/mcp` now admit only the
+  gateway's loopback service key; `/search/mcp` loses its OAuth audience.
+  The access gate takes only the service key as a credential.
+  The 49 MCP tools, their descriptions and the fetcher pages are unchanged.
+  `/m2mini0/mcp` is dropped without a replacement: it never had a public
+  route. Every connector signs in again once, through Pomerium; deploy this
+  release only after that (cutover order in docs/pomerium-door.md).
+
 ## 1.14.0
 
 - **`search_everywhere`: one question asks Beads and Infinitary at once.**

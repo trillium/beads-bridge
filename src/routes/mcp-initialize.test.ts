@@ -14,7 +14,6 @@ import { serverVersion } from '../lib/whoami'
 import { mcpRouter } from './mcp'
 
 beforeEach(() => {
-  process.env.OAUTH_STORE_PATH = join(mkdtempSync(join(tmpdir(), 'mcp-init-test-')), 'store.json')
   process.env.MCP_TELEMETRY_DIR = mkdtempSync(join(tmpdir(), 'mcp-init-tel-'))
 })
 

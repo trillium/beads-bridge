@@ -1,0 +1,15 @@
+# The public MCP doors Pomerium serves, one per line (tab-separated).
+# path: the public path a connector is given.
+# upstream: the MCP Jungle endpoint the tailnet hop forwards it to.
+# connector: who it is for (documentation only).
+# render.py builds one Pomerium route, with its own policy, and one hop
+# mapping per line, so this file is the only list of doors.
+#path	upstream	connector
+/jungle/mcp	/mcp	Everything in MCP Jungle (Claude)
+/chatgpt/mcp	/v0/groups/chatgpt/mcp	ChatGPT
+/grok/mcp	/v0/groups/grok/mcp	Grok
+/gemini/mcp	/v0/groups/gemini/mcp	Gemini
+/infinitary/mcp	/v0/groups/infinitary/mcp	Infinitary's own connector
+/claude/mcp	/v0/groups/claude/mcp	Claude
+/duet/mcp	/v0/groups/duet/mcp	Claude Duet, the fleet controller (shell on every computer is intended)
+/dozer/mcp	/v0/groups/dozer/mcp	Dozer

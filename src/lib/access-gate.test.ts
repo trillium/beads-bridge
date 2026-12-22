@@ -2,23 +2,17 @@
 // The three probe cases, through real sockets against the real gate:
 //   1. funnel-shaped request (loopback peer + forwarding headers, random
 //      public User-Agent) on a gated path without a credential -> 403
-//   2. same shape with the ChatGPT-equivalent bearer -> through
+//   2. same shape with the service-key bearer -> through
 //   3. direct local (no forwarding headers) -> through, unchanged
 // Plus unit coverage of the classifier (tailnet, IPv6 loopback, LAN,
-// public-direct, UA-is-not-auth, garbage tokens, setup paths).
+// public-direct, UA-is-not-auth, garbage tokens, the /mcp path).
 // Unit tests: FUNNEL_BASE=https://example.test bun test src/lib/access-gate.test.ts
-// (Importing the gate pulls toolKey/BASE from config, so FUNNEL_BASE must be set.
-// OAuth state is isolated per test via OAUTH_STORE_PATH temp dirs — the live
-// bridge store is never touched.)
-import { describe, it, beforeEach } from 'node:test'
+// (Importing the gate pulls toolKey from config, so FUNNEL_BASE must be set.)
+import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import express from 'express'
 import type { Request } from 'express'
-import { BASE, toolKey } from '../config'
-import { jungleResource, mcpResource, mintTokenPair } from './oauth'
+import { toolKey } from '../config'
 import {
   accessGate,
   classifyIngress,
@@ -27,10 +21,6 @@ import {
   socketPeer,
   type IngressVerdict,
 } from './access-gate'
-
-beforeEach(() => {
-  process.env.OAUTH_STORE_PATH = join(mkdtempSync(join(tmpdir(), 'gate-test-')), 'store.json')
-})
 
 const RANDOM_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 const CHATGPT_UA = 'ChatGPT-User/1.0 (+https://openai.com)'
@@ -72,10 +62,17 @@ const funnelHeaders = (extra: Record<string, string> = {}): Record<string, strin
   ...extra,
 })
 
-describe('classifier: public-by-design setup paths', () => {
-  for (const p of ['/mcp', '/jungle/mcp', '/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp', '/claude/mcp', '/dozer/mcp', '/m2mini0/mcp', '/duet/mcp', '/search/mcp', '/oauth/token', '/oauth/authorize', '/.well-known/oauth-protected-resource', '/.well-known/oauth-authorization-server/mcp']) {
-    it(`${p} passes the gate without a credential (downstream owns auth)`, () => {
+describe('classifier: /mcp owns its own auth', () => {
+  for (const p of ['/mcp', '/search/mcp']) {
+    it(`${p} passes the gate without a credential (the route admits only the service key)`, () => {
       assert.equal(verdictOf({ path: p, headers: funnelHeaders() }), 'ALLOW:mcp')
+    })
+  }
+  // Connector sign-in and doors moved to Pomerium (docs/pomerium-door.md):
+  // their old bridge paths are ordinary gated paths now.
+  for (const p of ['/chatgpt/mcp', '/jungle/mcp', '/duet/mcp', '/oauth/token', '/oauth/authorize', '/.well-known/oauth-protected-resource', '/.well-known/oauth-authorization-server/mcp']) {
+    it(`${p} is no longer public: funnel-shaped without a credential -> 403`, () => {
+      assert.equal(verdictOf({ path: p, headers: funnelHeaders() }), 'DENY:403')
     })
   }
 })
@@ -108,23 +105,9 @@ describe('classifier: unauthenticated funnel-shaped traffic is denied', () => {
   })
 })
 
-describe('classifier: valid bearers pass from anywhere', () => {
-  it('OAuth token (bridge-direct audience) opens gated paths via funnel', () => {
-    const pair = mintTokenPair('chatgpt-test', ['mcp'], mcpResource(BASE))
-    assert.ok(hasValidCredential(fakeReq({ path: '/next', headers: funnelHeaders({ authorization: `Bearer ${pair.accessToken}` }) })))
-    assert.equal(
-      verdictOf({ path: '/next', headers: funnelHeaders({ authorization: `Bearer ${pair.accessToken}` }) }),
-      'ALLOW:credential',
-    )
-  })
-  it('OAuth token (jungle audience) opens gated paths too', () => {
-    const pair = mintTokenPair('chatgpt-jungle', ['mcp'], jungleResource(BASE))
-    assert.equal(
-      verdictOf({ path: '/q/task', headers: funnelHeaders({ authorization: `Bearer ${pair.accessToken}` }) }),
-      'ALLOW:credential',
-    )
-  })
+describe('classifier: the service key passes from anywhere', () => {
   it('service toolKey bearer opens gated paths (existing action-lane credential)', () => {
+    assert.ok(hasValidCredential(fakeReq({ path: '/next', headers: funnelHeaders({ authorization: `Bearer ${toolKey}` }) })))
     assert.equal(
       verdictOf({ path: '/next', headers: funnelHeaders({ authorization: `Bearer ${toolKey}` }) }),
       'ALLOW:credential',
@@ -196,9 +179,6 @@ describe('gate over HTTP (probe contract)', () => {
     app.post('/mcp', (_req, res) => {
       res.type('text/plain').send('mcp-pass')
     })
-    app.get('/.well-known/oauth-protected-resource', (_req, res) => {
-      res.type('text/plain').send('discovery-pass')
-    })
     const server = await new Promise<import('node:http').Server>((r) => {
       const s = app.listen(0, '127.0.0.1', () => r(s))
     })
@@ -226,23 +206,13 @@ describe('gate over HTTP (probe contract)', () => {
     })
   })
 
-  it('probe 2: funnel-shaped with OAuth bearer -> through', { timeout: 15000 }, async () => {
-    const pair = mintTokenPair('chatgpt-probe', ['mcp'], mcpResource(BASE))
-    await withApp(async (base) => {
-      const res = await fetch(`${base}/next`, {
-        headers: funnel({ authorization: `Bearer ${pair.accessToken}` }),
-      })
-      assert.equal(res.status, 200)
-      assert.equal(await res.text(), 'next-ok')
-    })
-  })
-
-  it('probe 2b: funnel-shaped with toolKey bearer -> through', { timeout: 15000 }, async () => {
+  it('probe 2: funnel-shaped with toolKey bearer -> through', { timeout: 15000 }, async () => {
     await withApp(async (base) => {
       const res = await fetch(`${base}/next`, {
         headers: funnel({ authorization: `Bearer ${toolKey}` }),
       })
       assert.equal(res.status, 200)
+      assert.equal(await res.text(), 'next-ok')
     })
   })
 
@@ -254,12 +224,10 @@ describe('gate over HTTP (probe contract)', () => {
     })
   })
 
-  it('connector paths still pass the gate for the real flow', { timeout: 15000 }, async () => {
+  it('/mcp still reaches its route through the gate', { timeout: 15000 }, async () => {
     await withApp(async (base) => {
       const mcp = await fetch(`${base}/mcp`, { method: 'POST', headers: funnel() })
       assert.equal(mcp.status, 200)
-      const disco = await fetch(`${base}/.well-known/oauth-protected-resource`, { headers: funnel() })
-      assert.equal(disco.status, 200)
     })
   })
 })

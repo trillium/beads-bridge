@@ -20,9 +20,7 @@ import {
   type StoreError,
 } from './retrieval'
 import { parseDateBounds, QueryOrderError, type DateBounds } from './query-order'
-import { assertLoopbackUpstream } from './scoped-door'
-import { infinitaryServerName, parseRpc } from './infinitary-forward'
-import { INFINITARY_UPSTREAM } from '../routes/infinitary'
+import { INFINITARY_UPSTREAM, infinitaryServerName, parseRpc } from './infinitary-forward'
 
 export const SEARCH_EVERYWHERE_TOOL = 'search_everywhere'
 export const SEARCH_HALF_TIMEOUT_MS = 8000
@@ -108,11 +106,12 @@ export class SearchInputError extends Error {}
 /**
  * The Infinitary group endpoint. BRIDGE_SEARCH_INFINITARY_UPSTREAM moves it
  * to another loopback port (a scratch gateway for proof runs); it is held to
- * 127.0.0.1 like every scoped door upstream.
+ * 127.0.0.1 because Jungle's group endpoints carry no auth of their own.
  */
 export function infinitaryUpstream(): string {
   const u = process.env.BRIDGE_SEARCH_INFINITARY_UPSTREAM?.trim() || INFINITARY_UPSTREAM
-  assertLoopbackUpstream(u)
+  const host = new URL(u).hostname
+  if (host !== '127.0.0.1') throw new Error(`search Infinitary upstream must be 127.0.0.1, got ${host}`)
   return u
 }
 

@@ -4,7 +4,7 @@
 // swallowed by a param route.
 import { Router } from 'express'
 import type { Request, Response } from 'express'
-import { createMcpHandler, withMcpAuth } from 'mcp-handler'
+import { createMcpHandler } from 'mcp-handler'
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { MAX_BODY_CHARS, bodyText, requiredBodyText } from '../lib/limits'
@@ -45,8 +45,6 @@ import { checkSurface, extractRecordedTriple, formatSurfaceCheck, latestFeedback
 import { scratchAppend, scratchClear, scratchRead } from '../lib/scratchpad'
 import { pickStores, gatherCandidates, sampleIndices, formatPicks } from '../lib/random'
 import { sendFetchResponse, toFetchRequest } from '../lib/express-fetch'
-import { lookupAccess, mcpResource } from '../lib/oauth'
-import { withCredentialDiagnosis } from '../lib/auth-diagnosis'
 import { LOOPBACK, hasForwardMarkers, socketPeer } from '../lib/access-gate'
 import { withCompatRequest } from '../lib/mcp-compat'
 import { withTelemetry } from '../lib/mcp-telemetry'
@@ -761,7 +759,6 @@ const registerBridgeTools = (rawServer: McpServer): void => {
     ctx?: { http?: { authInfo?: { token: string; clientId: string; scopes: string[] } } },
   ): string => {
     const auth = ctx?.http?.authInfo
-    const rec = auth?.token ? lookupAccess(auth.token) : null
     // The personality document is the durable bootstrap record: ensured
     // here so whoami always returns the complete text, migrating any
     // legacy profile notes/posture exactly once (idempotent after that).
@@ -777,8 +774,6 @@ const registerBridgeTools = (rawServer: McpServer): void => {
         ? {
           clientId: auth.clientId,
           scopes: auth.scopes ?? [],
-          expiresAt: rec?.expiresAt,
-          audience: rec?.resource,
         }
         : undefined,
       operator: loadProfile(),
@@ -903,7 +898,7 @@ const registerBridgeTools = (rawServer: McpServer): void => {
   // NOT an arbitrary-tool/code endpoint: the registry in lib/wildcard.ts
   // is a static compiled-in allowlist of TypeScript handlers — no entry
   // can name another MCP tool or caller-supplied code. Auth: this tool
-  // sits inside the same withMcpAuth(required: true) gate as every other
+  // sits behind the same /mcp gate (loopback service key) as every other
   // tool (no new route, no gate change); handlers get the caller name for
   // attribution only and cannot escalate it.
   server.registerTool(
@@ -1744,18 +1739,14 @@ const mcpHandler = createMcpHandler(registerBridgeTools, {
   capabilities: { tools: { listChanged: false } },
 })
 
-// Loopback service bearer (task-y1i3e): the MCPJungle gateway calls /mcp
-// from 127.0.0.1 with a static bearer, but OAuth access tokens expire
-// (24h) and the gateway holds no refresh logic — so a static OAuth token
-// silently 401s days later (2026-09-18 outage: bb_at_ bearer expired,
-// gateway 401 from 08:05 UTC while direct ChatGPT stayed 200). The
+// /mcp admits one caller: the MCPJungle gateway on this machine, with the
 // bridge's own service key (`toolKey`: minted once, 0600 file, never
-// expires) is therefore also accepted here — but ONLY on true
-// direct-loopback sockets (same socket-peer + no-forwarding-headers rule
-// as the access gate's localhost bypass). Funnel-forwarded requests
-// arrive on the loopback socket WITH forwarding headers, so the service
-// bearer is unusable off-host: such calls fall through to the OAuth gate
-// and 401. Exported for the auth regression tests (see mcp-auth.test.ts).
+// expires), on a true direct-loopback socket (same socket-peer +
+// no-forwarding-headers rule as the access gate's localhost bypass).
+// Connectors reach the tools through Pomerium and the gateway
+// (docs/pomerium-door.md); a request that arrived through a proxy carries
+// forwarding headers, so the service key is unusable off-host even if it
+// leaked. Exported for the auth regression tests (see mcp-auth.test.ts).
 export function isLoopbackServiceCall(req: Request): boolean {
   const t = String(req.headers?.authorization ?? '').replace(/^Bearer\s+/i, '')
   if (!t || t !== toolKey) return false
@@ -1764,78 +1755,51 @@ export function isLoopbackServiceCall(req: Request): boolean {
   return true
 }
 
-// Bearer gate: ChatGPT completes OAuth against /oauth/*, then presents the
-// token here. withMcpAuth answers 401/403 with RFC 9728 challenges itself.
-// Unauthenticated callers get discovery instead of tools.
-const authedMcpHandler = withCredentialDiagnosis(withMcpAuth(
-  mcpHandler,
-  (req, bearerToken) => {
-    if (!bearerToken) return undefined
-    const rec = lookupAccess(bearerToken)
-    if (!rec || rec.resource !== mcpResource(BASE)) return undefined
-    return { token: rec.token, clientId: rec.clientId, scopes: rec.scope }
-  },
-  {
-    required: true,
-    resourceMetadataPath: '/.well-known/oauth-protected-resource/mcp',
-    // Origin only: withMcpAuth appends resourceMetadataPath to build the
-    // challenge URL (passing the full resource would double the /mcp path).
-    resourceUrl: BASE,
-  },
-))
-
 // mcp-handler speaks Fetch Request/Response; adapt at the boundary.
 // Sparse 2026 envelopes (ChatGPT) are backfilled first so the SDK's
 // strict envelope validation passes; everything else flows through.
 // Per-query telemetry wraps the whole chain (compat backfill + handler):
 // durable JSONL per request for lifecycle research, never failing responses.
-// The bare chain is identical minus the OAuth gate — the loopback service
-// bearer was already verified against the socket above, so withMcpAuth has
-// nothing left to check (whoami on this path reports no OAuth authInfo).
-const telemetryBareHandler = withTelemetry((fetchReq) => withCompatRequest(fetchReq).then((r) => mcpHandler(r)))
-const telemetryMcpHandler = withTelemetry((fetchReq) => withCompatRequest(fetchReq).then((r) => authedMcpHandler(r)))
+const telemetryMcpHandler = withTelemetry((fetchReq) => withCompatRequest(fetchReq).then((r) => mcpHandler(r)))
 
 // Request scope for follow-ons (followons.ts): tool name off the envelope
-// clone plus caller key off the bearer, installed around the inner chain
-// so footers compose per caller with zero changes to tool callbacks. The
-// bare chain is reachable only via the verified loopback service bearer
-// (Express branch below), so its caller is loopback-local; the authed
-// chain resolves the OAuth clientId (anonymous fallback never reaches a
-// tool — withMcpAuth 401s first).
+// clone plus the caller key, installed around the inner chain so footers
+// compose per caller with zero changes to tool callbacks. Every caller that
+// reaches this chain is the loopback gateway.
 // Live activity ring (project-s1rf.1.1.2): withActivity sits INSIDE the
 // follow-on scope so each event carries the canonical scoped tool/caller
 // key, reusing the task-ksmy1 session/caller identity with no new model.
 // Observational only — it clones the response, never alters it.
-const scopedBareHandler = withFollowonScope(withActivity(telemetryBareHandler), () => HEARTBEAT_CALLER_LOOPBACK)
-const scopedAuthedHandler = withFollowonScope(
-  withActivity(telemetryMcpHandler),
-  (bearer) => (bearer ? (lookupAccess(bearer)?.clientId ?? HEARTBEAT_CALLER_ANONYMOUS) : HEARTBEAT_CALLER_ANONYMOUS),
-)
+const scopedMcpHandler = withFollowonScope(withActivity(telemetryMcpHandler), () => HEARTBEAT_CALLER_LOOPBACK)
 
-// The Express layer owns the loopback-service branch because withMcpAuth
-// only sees Fetch requests (no socket peer to check loopback against):
-// loopback + service bearer goes straight to the tools, everything else
-// faces the OAuth gate (RFC 9728 challenges on 401, exact /mcp audience).
-// A rejected loopback bearer is logged with a searchable marker — the
-// gateway has no refresh logic, so a future mismatch must fail loudly in
-// the bridge log, never as a mystery 401 (see docs/jungle-gateway.md).
 /**
- * Logs the searchable marker for a bearer the gateway sent on a direct
- * loopback socket that the gate refused. Shared by /mcp and /search/mcp, the
- * two endpoints the gateway calls with the service key.
+ * Logs the searchable marker for a bearer sent on a direct loopback socket
+ * that was not the service key. The gateway has no refresh logic, so a
+ * mismatch must fail loudly in the bridge log, never as a mystery 401.
+ * Shared by /mcp and /search/mcp, the two endpoints the gateway calls.
  */
-export function logLoopbackBearerMismatch(req: Request, status: number, path: string, fix: string): void {
-  if (status !== 401 || !String(req.headers?.authorization ?? '').startsWith('Bearer ')) return
+export function logLoopbackBearerMismatch(req: Request, path: string, fix: string): void {
+  if (!String(req.headers?.authorization ?? '').startsWith('Bearer ')) return
   if (!LOOPBACK.test(socketPeer(req)) || hasForwardMarkers(req)) return
-  console.log(`${new Date().toISOString()} jungle-bearer-mismatch 401 POST ${path} — loopback bearer rejected (service-key mismatch or expired OAuth token); ${fix}`)
+  console.log(`${new Date().toISOString()} jungle-bearer-mismatch 401 POST ${path} — loopback bearer rejected (not the service key); ${fix}`)
+}
+
+/** JSON-RPC body for a caller that is not the gateway on this machine. */
+export function unauthorizedBody(path: string): { jsonrpc: '2.0'; error: { code: number; message: string }; id: null } {
+  return {
+    jsonrpc: '2.0',
+    error: { code: -32001, message: `Unauthorized: ${path} takes only the MCP Jungle gateway on this machine; connect through the Pomerium doors` },
+    id: null,
+  }
 }
 
 mcpRouter.all('/mcp', async (req: Request, res: Response) => {
-  const service = isLoopbackServiceCall(req)
+  if (!isLoopbackServiceCall(req)) {
+    logLoopbackBearerMismatch(req, '/mcp', 're-register the gateway bearer, see docs/jungle-gateway.md')
+    return void res.status(401).json(unauthorizedBody('/mcp'))
+  }
   try {
-    const out = await (service ? scopedBareHandler : scopedAuthedHandler)(toFetchRequest(req))
-    if (!service) logLoopbackBearerMismatch(req, out.status, '/mcp', 're-register the gateway bearer, see docs/jungle-gateway.md')
-    await sendFetchResponse(res, out)
+    await sendFetchResponse(res, await scopedMcpHandler(toFetchRequest(req)))
   } catch {
     res.status(500).json({ error: 'handler failed' })
   }

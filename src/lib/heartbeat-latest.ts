@@ -9,7 +9,7 @@
 //
 // WHAT "STATUS" MEANS HERE: the snapshot records WHEN the bridge last served
 // a heartbeat projection (composition time), to WHOM (caller key only —
-// OAuth clientId | loopback-local | anonymous, never a token), through WHICH
+// loopback-local | anonymous, never a token), through WHICH
 // path (an explicit `heartbeat` tool read, or the automatic footer peek on a
 // footered response), and the block TEXT itself. A glance tells recency (age
 // ticks client-side; past HEARTBEAT_STALE_AFTER_MS the UI reads "stale") and
@@ -51,7 +51,7 @@ export interface LatestHeartbeat {
   at: string
   /** Composition time, ms epoch (client-side age arithmetic). */
   atMs: number
-  /** Sanitized caller key only (OAuth clientId | loopback-local | anonymous). */
+  /** Sanitized caller key only (loopback-local | anonymous). */
   caller: string
   /** Which composition path produced this block. */
   origin: HeartbeatOrigin

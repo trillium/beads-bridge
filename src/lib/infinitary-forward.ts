@@ -3,19 +3,19 @@
 //
 // The Infinitary connector (`infinitary-axi mcp --as mcpjungle-mini0`) is
 // already registered on MCP Jungle and reachable at the loopback `infinitary`
-// group endpoint that `/infinitary/mcp` proxies to. This module lets the
-// wildcard forward a call to that SAME endpoint: no new public route, no new
-// grant (the connector's own per-ability grants still decide what answers),
-// and no new auth — the loopback group endpoint is reached exactly as the
-// scoped door reaches it.
+// group endpoint that the public `/infinitary/mcp` door leads to (through
+// Pomerium, docs/pomerium-door.md). This module lets the wildcard forward a
+// call to that SAME endpoint: no new public route, no new grant (the
+// connector's own per-ability grants still decide what answers), and no new
+// auth — Jungle serves the group endpoint on loopback only.
 //
 // Boundary: the forwardable tools are the fixed allowlist below. Writes
 // (answer, talk, run, note, …) are deliberately NOT here and stay reachable
 // only through `/infinitary/mcp`. A capability def never names a remote tool;
 // the wildcard ids are derived from this list in code, so a caller can never
 // steer a call to a tool outside it.
-import { assertLoopbackUpstream } from './scoped-door'
-import { INFINITARY_UPSTREAM } from '../routes/infinitary'
+// Loopback only. Group endpoint shape is /v0/groups/{name}/mcp.
+export const INFINITARY_UPSTREAM = 'http://127.0.0.1:8338/v0/groups/infinitary/mcp'
 
 export const INFINITARY_READ_TOOLS = [
   { tool: 'home', blurb: 'the Infinitary home overview: what needs attention now' },
@@ -79,7 +79,6 @@ async function rpc(session: string | undefined, id: number | undefined, method: 
 }
 
 const loopbackCaller: ForwardCaller = async (tool, args) => {
-  assertLoopbackUpstream(INFINITARY_UPSTREAM)
   const init = await rpc(undefined, 1, 'initialize', {
     protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'beads-bridge-capability', version: '1' },
   })

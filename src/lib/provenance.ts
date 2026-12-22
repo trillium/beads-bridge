@@ -9,8 +9,8 @@
 // Labels are the right carrier, not description metadata or comments:
 // they are bounded, queryable (`inbox list -l source:mcp`), and read back
 // identically on every store's `show`. A second `by:<caller>` label names
-// the caller where one is known (the OAuth clientId / caller key already
-// used for heartbeat cursors). The caller key is an identity, never a
+// the caller where one is known (the caller key already used for
+// heartbeat cursors). The caller key is an identity, never a
 // bearer — no tokens or payload bodies ever land in a label.
 //
 // Budget: at most 2 short labels, each matching LABEL_RE and capped at 64
@@ -57,8 +57,8 @@ export function callerLabel(caller: string | undefined): string | null {
   return cleanLabel(label)
 }
 
-// Caller key of the in-flight MCP request (OAuth clientId, `loopback-local`
-// on the gateway path, `anonymous` fallback), or undefined outside one
+// Caller key of the in-flight MCP request (`loopback-local` on the
+// gateway path, `anonymous` fallback), or undefined outside one
 // (unit tests, relay-internal calls). Relay paths pass no caller —
 // `source:relay` alone says the bridge itself created the bead.
 export function currentRequestCaller(): string | undefined {

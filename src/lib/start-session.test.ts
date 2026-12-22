@@ -18,7 +18,6 @@ beforeEach(() => {
   process.env.IDENTITY_PATH = join(d, 'identity.json')
   process.env.PERSONALITY_PATH = join(d, 'personality.md')
   process.env.SCRATCHPAD_PATH = join(d, 'scratch.md')
-  process.env.OAUTH_STORE_PATH = join(d, 'store.json')
   process.env.MCP_TELEMETRY_DIR = mkdtempSync(join(tmpdir(), 'start-session-tel-'))
 })
 

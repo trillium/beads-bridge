@@ -8,19 +8,11 @@
 // with a random public User-Agent).
 //
 // Policy (addresses and User-Agent are routing hints only, never auth):
-// - `/.well-known/*`, `/oauth/*` — public by design (connector setup:
-//   discovery, dynamic registration, approval, token exchange).
-// - `/mcp`, `/jungle/mcp`, `/chatgpt/mcp`, `/grok/mcp`, `/gemini/mcp`,
-//   `/infinitary/mcp`, `/claude/mcp`, `/dozer/mcp`, `/m2mini0/mcp`, `/duet/mcp`, `/search/mcp` — public by design at this layer; the bearer credential is enforced
-//   downstream (`withMcpAuth(required: true)` with exact-audience checks in
-//   `src/routes/mcp.ts` / `src/routes/jungle.ts` / `src/routes/chatgpt.ts` /
-//   `src/routes/grok.ts` / `src/routes/gemini.ts` / `src/routes/infinitary.ts` / `src/routes/claude.ts` /
-//   `src/routes/dozer.ts` / `src/routes/m2mini0.ts` / `src/routes/duet.ts` / `src/routes/search.ts`).
-// - Every other route requires a valid bearer credential (a live OAuth
-//   access token from `lookupAccess`, either audience, or the existing
-//   `toolKey` service credential) — from anywhere, Funnel included. This
-//   is the ChatGPT path for data routes: OAuth setup is public, calls
-//   carry the token.
+// - `/mcp` and `/search/mcp` — pass this layer; `src/routes/mcp.ts` and
+//   `src/routes/search.ts` admit only the loopback service key there. Connector sign-in and the connector doors
+//   live in Pomerium, not here (docs/pomerium-door.md).
+// - Every other route requires the `toolKey` service credential from
+//   anywhere, Funnel included.
 // - Direct tailnet (socket peer in 100.64/10) and direct local (loopback
 //   socket peer with NO forwarding headers) pass exactly as before.
 // - Anything else — Funnel-forwarded without a credential, LAN, public
@@ -37,7 +29,6 @@
 // correction (truthful `req.ip` in logs) — not the security boundary.
 import type { Request, RequestHandler, Response, NextFunction } from 'express'
 import { toolKey } from '../config'
-import { lookupAccess } from './oauth'
 
 export const TAILNET = /^100\.(6[4-9]|[78]\d|9\d|1[01]\d|12[0-7])\./
 export const LOOPBACK = /^(127\.|::1$|::ffff:127\.)/
@@ -73,15 +64,9 @@ function bearerToken(req: Request): string {
   return String(req.headers?.authorization ?? '').replace(/^Bearer\s+/i, '')
 }
 
-// The existing credentials, checked in the same order as the route-level
-// gates: cheap service-key compare first, then the OAuth access store
-// (expiry enforced inside `lookupAccess`). Any audience counts here —
-// data routes are not audience-bound the way the three MCP audiences are.
 export function hasValidCredential(req: Request): boolean {
   const t = bearerToken(req)
-  if (!t) return false
-  if (t === toolKey) return true
-  return lookupAccess(t) !== null
+  return t !== '' && t === toolKey
 }
 
 export type IngressVerdict =
@@ -93,23 +78,7 @@ export type IngressVerdict =
 
 export function classifyIngress(req: Request): IngressVerdict {
   const p = req.path
-  if (
-    p === '/mcp' ||
-    p === '/jungle/mcp' ||
-    p === '/chatgpt/mcp' ||
-    p === '/grok/mcp' ||
-    p === '/gemini/mcp' ||
-    p === '/infinitary/mcp' ||
-    p === '/claude/mcp' ||
-    p === '/dozer/mcp' ||
-    p === '/m2mini0/mcp' ||
-    p === '/duet/mcp' ||
-    p === '/search/mcp' ||
-    p.startsWith('/.well-known/') ||
-    p.startsWith('/oauth/')
-  ) {
-    return 'ALLOW:mcp'
-  }
+  if (p === '/mcp' || p === '/search/mcp') return 'ALLOW:mcp'
   if (hasValidCredential(req)) return 'ALLOW:credential'
   const peer = socketPeer(req)
   if (TAILNET.test(peer.replace(/^::ffff:/, ''))) return 'ALLOW:tailnet'

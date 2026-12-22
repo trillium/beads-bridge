@@ -11,13 +11,12 @@
 //   - a bridge-mediated async close survives an intervening unrelated call
 //     (automatic footers peek; explicit heartbeat still reports it);
 //   - explicit heartbeat acknowledges (second read drops the event);
-//   - distinct OAuth clientIds hold independent cursors;
 //   - retrieval_activity (store reads) agrees with heartbeat;
 //   - an EXTERNAL close (direct `bd`, the inbox-lkyt incident replay) is
 //     invisible to heartbeat yet visible to retrieval_activity.
 // Live tests: FUNNEL_BASE=https://example.test bun test src/lib/heartbeat-live.test.ts
-// (Importing the route pulls toolKey/BASE from config, so FUNNEL_BASE must
-// be set. OAuth + telemetry state are isolated per test via temp dirs.
+// (Importing the route pulls toolKey from config, so FUNNEL_BASE must
+// be set. Telemetry is isolated per test via temp dirs.
 // The bead store is an isolated scratch store per run; the captain's inbox
 // is never touched — verified by comparing the inbox item list before and
 // after the suite.)
@@ -27,8 +26,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
-import { BASE, toolKey } from '../config'
-import { mcpResource, mintTokenPair } from './oauth'
+import { toolKey } from '../config'
 import { mcpRouter } from '../routes/mcp'
 import { resetHeartbeatCursors } from './heartbeat'
 import { execStdout } from './exec'
@@ -176,7 +174,6 @@ async function createScratch(base: string, sess: string, token: string): Promise
 
 describe('heartbeat live (task-36na1)', () => {
   it('bridge-mediated async close survives an intervening call; heartbeat acks', { timeout: 120000 }, async (t) => {
-    process.env.OAUTH_STORE_PATH = join(mkdtempSync(join(tmpdir(), 'hb-live-oauth-')), 'store.json')
     process.env.MCP_TELEMETRY_DIR = mkdtempSync(join(tmpdir(), 'hb-live-tel-'))
     resetHeartbeatCursors()
     await withApp(async (base) => {
@@ -195,35 +192,7 @@ describe('heartbeat live (task-36na1)', () => {
     })
   })
 
-  it('distinct OAuth callers hold independent cursors', { timeout: 120000 }, async (t) => {
-    process.env.OAUTH_STORE_PATH = join(mkdtempSync(join(tmpdir(), 'hb-live-oauth-')), 'store.json')
-    process.env.MCP_TELEMETRY_DIR = mkdtempSync(join(tmpdir(), 'hb-live-tel-'))
-    resetHeartbeatCursors()
-    const pairA = mintTokenPair('hb-live-A', ['mcp'], mcpResource(BASE))
-    const pairB = mintTokenPair('hb-live-B', ['mcp'], mcpResource(BASE))
-    await withApp(async (base) => {
-      const sessA = await session(base, pairA.accessToken)
-      const sessB = await session(base, pairB.accessToken)
-      await callTool(base, sessA, pairA.accessToken, 'heartbeat') // A baseline
-      await callTool(base, sessB, pairB.accessToken, 'heartbeat') // B baseline
-      const id2 = await createScratch(base, sessA, pairA.accessToken)
-      t.after(() => cleanup(id2))
-      await callTool(base, sessA, pairA.accessToken, 'bead_decision', { id: id2, decision: 'close' })
-      assert.match(await callTool(base, sessA, pairA.accessToken, 'heartbeat'), new RegExp(id2))
-      const id3 = await createScratch(base, sessA, pairA.accessToken)
-      t.after(() => cleanup(id3))
-      await callTool(base, sessA, pairA.accessToken, 'bead_decision', { id: id3, decision: 'close' })
-      const hbA = await callTool(base, sessA, pairA.accessToken, 'heartbeat')
-      assert.match(hbA, new RegExp(id3), 'A sees the new close')
-      assert.doesNotMatch(hbA, new RegExp(id2), 'A already acknowledged the older close')
-      const hbB = await callTool(base, sessB, pairB.accessToken, 'heartbeat')
-      assert.match(hbB, new RegExp(id2), "B still sees what A acknowledged — cursors are independent")
-      assert.match(hbB, new RegExp(id3), 'B sees the new close too')
-    })
-  })
-
   it('retrieval_activity agrees with heartbeat on a bridged close', { timeout: 120000 }, async (t) => {
-    process.env.OAUTH_STORE_PATH = join(mkdtempSync(join(tmpdir(), 'hb-live-oauth-')), 'store.json')
     process.env.MCP_TELEMETRY_DIR = mkdtempSync(join(tmpdir(), 'hb-live-tel-'))
     resetHeartbeatCursors()
     await withApp(async (base) => {
@@ -242,7 +211,6 @@ describe('heartbeat live (task-36na1)', () => {
   })
 
   it('external close is invisible to heartbeat, visible to retrieval_activity (incident replay)', { timeout: 120000 }, async (t) => {
-    process.env.OAUTH_STORE_PATH = join(mkdtempSync(join(tmpdir(), 'hb-live-oauth-')), 'store.json')
     process.env.MCP_TELEMETRY_DIR = mkdtempSync(join(tmpdir(), 'hb-live-tel-'))
     resetHeartbeatCursors()
     await withApp(async (base) => {
@@ -271,7 +239,6 @@ describe('heartbeat live (task-36na1)', () => {
 // token beside an id that the same response reports CLOSED.
 describe('projection never contradicts the lifecycle the same response reads (inbox-1uxt)', () => {
   it('a bead closed outside the bridge is not projected as active by the response that reads it CLOSED', { timeout: 120000 }, async (t) => {
-    process.env.OAUTH_STORE_PATH = join(mkdtempSync(join(tmpdir(), 'hb-live-oauth-')), 'store.json')
     process.env.MCP_TELEMETRY_DIR = mkdtempSync(join(tmpdir(), 'hb-live-tel-'))
     resetHeartbeatCursors()
     await withApp(async (base) => {

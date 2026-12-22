@@ -1,39 +1,36 @@
 # beads-bridge
 
-An MCP gateway and OAuth-gated front door over federated **bead stores** (issue-trackers-as-CLI-databases: one bead = one work item, grouped into named stores like `task`, `projects`, `brain`).
+An MCP server and fetcher pages over federated **bead stores** (issue-trackers-as-CLI-databases: one bead = one work item, grouped into named stores like `task`, `projects`, `brain`).
 
-It serves three faces from one Express process:
+It serves two faces from one Express process:
 
 - **Human/agent fetcher pages** — plain GET routes (`/`, `/next`, `/{bead-id}`, `/{store}`, `/{id}/done`, …) returning Markdown/text.
 - **MCP server at `/mcp`** — 36 tools (show, create, edit, comment, label, search, retrieval, projects/relay ops, …) over the same operations as the GET routes.
-- **OAuth 2.1 authorization server** — Dynamic Client Registration, human approval, auth-code + PKCE exchange, refresh rotation — co-hosted so MCP connectors (e.g. ChatGPT) can authenticate.
-- **`/jungle/mcp` front door** — an OAuth-gated streaming proxy to the loopback MCPJungle gateway (`http://127.0.0.1:8338/mcp`), which fans out to its registered downstream servers.
-- **`/chatgpt/mcp`, `/grok/mcp`, `/gemini/mcp` scoped front doors** — same shape, each aimed at one loopback tool group (`http://127.0.0.1:8338/v0/groups/<name>/mcp`, beads-bridge server only) with its own OAuth audience, so a token minted for one never opens another. The URL to share for scoped access to a given assistant: `https://<funnel-host>/chatgpt/mcp`, `…/grok/mcp`, `…/gemini/mcp`. Mechanism shared in `src/lib/scoped-door.ts`; each door file declares only its audience and its loopback group.
+
+Connectors (ChatGPT, Claude, Grok, Gemini, Claude Duet) do not talk to the bridge directly. They sign in through Pomerium on a public server, whose doors (`/chatgpt/mcp`, `/claude/mcp`, `/jungle/mcp`, …) lead over the tailnet to the MCPJungle gateway; the gateway reaches this server's `/mcp` on loopback with the bridge's service key. Door list, sign-in and install: [docs/pomerium-door.md](docs/pomerium-door.md). Until 2.0.0 the bridge served those doors and its own OAuth server itself.
 
 ## Architecture
 
 ```
-ChatGPT / agents ──HTTPS (funnel)──▶ beads-bridge :3737 ──loopback──▶ MCPJungle :8338 ──▶ downstream servers
-                                        │  │  │
-                              /mcp ─────┘  │  └──── /jungle/mcp (OAuth-gated proxy, bearer stripped)
-                         (36 tools,        │         (jungle audience; streams bytes incl. SSE)
-                          mcp-handler)     │
-                                    OAuth 2.1 server
-                              (register/authorize/token,
-                               tailnet-QR approval, PKCE)
-                                        │
-                                        ▼
-                              federated bead stores
-                      (~/.config/beads-bridge/stores.yaml registry;
-                       per-store CLIs via shell-free argv)
+connectors ──HTTPS──▶ Caddy + Pomerium (public server; sign-in, per-door policy)
+                              │ tailnet hop
+                              ▼
+                      MCPJungle :8338 ──▶ downstream servers
+                              │ loopback, service key
+                              ▼
+tailnet / local ──▶ beads-bridge :3737  (/mcp: mcp-handler tools; GET fetcher pages)
+                              │
+                              ▼
+                     federated bead stores
+             (~/.config/beads-bridge/stores.yaml registry;
+              per-store CLIs via shell-free argv)
 ```
 
-- **Gateway** (`src/server.ts`, `src/routes/load-routes.ts`): Express on `0.0.0.0:3737`. Routes are file-based — every `src/routes/*.ts` exporting a `*Router` auto-mounts (`mountOrder` controls precedence; MCP/OAuth mount first so parametric `/:id` routes can't swallow them).
-- **Front door** (`src/routes/jungle.ts`): verifies a bridge OAuth token minted for the **jungle audience** (`<BASE>/jungle/mcp`), strips the client bearer, and streams the request to the loopback gateway. The upstream is a const, never configurable off-loopback. A token minted for `/mcp` never opens `/jungle/mcp` and vice versa (exact-audience equality). Unauthenticated callers get the RFC 9728 challenge, never proxy traffic.
-- **Scoped group doors** (`src/lib/scoped-door.ts`, `src/routes/chatgpt.ts`, `src/routes/grok.ts`, `src/routes/gemini.ts`): the same front-door mechanism aimed at one tool group each, with one exact-equality audience per door. The shared factory asserts its upstream hostname is `127.0.0.1` at load, so no door can be aimed off-loopback by editing a URL; the audience rule stays a single readable line in each door's own file.
-- **OAuth** (`src/routes/oauth.ts`, `src/lib/oauth.ts`): authorization-server + protected-resource metadata served at both bare and `/mcp`-suffixed well-known paths (plus one per front-door audience: `/jungle/mcp`, `/chatgpt/mcp`, `/grok/mcp`, `/gemini/mcp`). Every audience the server mints for comes from one list (`audienceResources`) that both resource normalization and the `invalid_target` rejection read, so a door cannot be mounted but forgotten there. Token/client state persists under `~/.config/beads-bridge/` so restarts don't revoke clients. Human approval is a tailnet-only QR: the public page shows a QR, a tappable link and a short code for a `http://<TAILNET_IP>:<approval port>/oauth/approve/<id>` URL served only on a second listener bound to the tailnet address (see docs/deploy.md).
+- **Gateway** (`src/server.ts`, `src/routes/load-routes.ts`): Express on `0.0.0.0:3737`. Routes are file-based — every `src/routes/*.ts` exporting a `*Router` auto-mounts (`mountOrder` controls precedence; MCP mounts first so parametric `/:id` routes can't swallow it).
+- **`/mcp`** (`src/routes/mcp.ts`): admits only the bridge's service key from the loopback MCPJungle gateway (direct loopback socket, no forwarding headers). Anyone else gets 401.
+- **Pomerium door** (`ops/pomerium/`): `doors.tsv` lists the doors; `render.py` renders Pomerium's config, the public Caddy site and the tailnet hop from it (docs/pomerium-door.md).
 - **Stores** (`src/config.ts`, `src/util.ts`, `src/lib/exec.ts`): the store registry is `~/.config/beads-bridge/stores.yaml` (name → path + `about`). All bead mutations go through `src/lib/mutate.ts` (shell-free argv, throw-on-failure, verify-after-write receipts — see `src/lib/receipts.ts`); reads go through `src/lib/exec.ts`.
-- **Access gate** (`src/server.ts`): tailnet IPs and localhost always pass; off-tailnet passes only for approved agent fetchers. Everything else gets 403.
+- **Access gate** (`src/lib/access-gate.ts`): direct tailnet and direct local callers pass; anything else needs the service key. Everything else gets 403.
 - **Tool namespaces**: the gateway prefixes every tool `<server>__<tool>`. Bridge tools arrive as `beads-bridge__<name>` (36); a second downstream, `firstmate_mcp`, arrives as `firstmate_mcp__<name>` (19) — gateway total 55. Wiring details: `docs/jungle-gateway.md`.
 
 ## Quickstart
@@ -67,8 +64,6 @@ work here is never served. Ship it with `ops/deploy.sh`; the URLs, the deploy
 checkout, and the CDP screenshot helper are documented in
 [docs/deploy.md](docs/deploy.md).
 
-OAuth approval needs `TAILNET_IP` set in `.env`: the approval page shows a QR/link that only a tailnet-connected device can open to approve (a cookie then remembers the browser). The approval listener binds `TAILNET_IP:BEADS_BRIDGE_APPROVAL_PORT` (default `PORT+1`, 3738).
-
 Expected boot output:
 
 ```
@@ -76,18 +71,16 @@ beads-bridge on all interfaces :3737
   local:   http://localhost:3737
   tailnet: http://<TAILNET_IP>:3737
   funnel:  https://<your-funnel-host> (public; use this in ChatGPT blurbs)
-  tailnet approval: http://<TAILNET_IP>:3738 (tailnet-only; never proxied publicly)
 ```
 
-Ports: **3737** (this server) + **3738** (tailnet-only OAuth approval listener) + **8338** (upstream MCPJungle gateway on loopback, which fronts this server's `/mcp` plus other downstreams).
+Ports: **3737** (this server) + **8338** (upstream MCPJungle gateway on loopback, which fronts this server's `/mcp` plus other downstreams).
 
 ## Configuration
 
 | Source | What |
 |---|---|
-| `.env` (gitignored; see `.env.example`) | `FUNNEL_BASE` (required — public base URL), `TAILNET_IP`, optional `POSTHOG_KEY`/`POSTHOG_HOST`, `BEADS_BRIDGE_APPROVAL_PORT`, data-path overrides (`FEEDBACK_DIR`, `SCRATCHPAD_PATH`, `IDENTITY_PATH`, `OAUTH_STORE_PATH`), `MCP_DEBUG=1` |
+| `.env` (gitignored; see `.env.example`) | `FUNNEL_BASE` (required — public base URL), `TAILNET_IP`, optional `POSTHOG_KEY`/`POSTHOG_HOST`, data-path overrides (`FEEDBACK_DIR`, `SCRATCHPAD_PATH`, `IDENTITY_PATH`), `MCP_DEBUG=1` |
 | `~/.config/beads-bridge/stores.yaml` | Store registry (name → path + about). Falls back to the legacy `~/.config/pai/stores.yaml`; the server reads it at boot |
-| `~/.config/beads-bridge/beads-bridge-oauth.json` | OAuth token/client state (0600). Delete to revoke all ChatGPT tokens |
 | `~/.config/beads-bridge/beads-bridge-toolkey` | Tool-bridge bearer token (or `BEADS_BRIDGE_TOOLKEY` env) |
 | Telemetry | JSONL under `$XDG_DATA_HOME/beads-bridge/telemetry` (else `~/.local/share/beads-bridge/telemetry`); caps via `MCP_TELEMETRY_RETENTION_DAYS` (30) / `MCP_TELEMETRY_MAX_BYTES` (100 MiB) |
 
@@ -128,6 +121,7 @@ Notes:
 
 ## Docs
 
+- `docs/pomerium-door.md` — Pomerium as the connector door: doors, sign-in, per-door policy, install and rollback
 - `docs/jungle-gateway.md` — MCPJungle ↔ bridge wiring (registration, prefixes, counts, boundaries)
 - `docs/search-everywhere.md` — `search_everywhere` on `/search/mcp`: the two halves, gates and gateway registration
 - `docs/jungle-gateway-refresh.md` — ChatGPT connector refresh runbook (staleness lives in the client session)
@@ -136,4 +130,4 @@ Notes:
 - `docs/idempotent-create.md` — client `operation_id`, one logical action = one bead, revision reconciliation + ordering
 - `docs/sql-reads.md` — batched read-only SQL reads (config, fallback flag, parity/benchmark evidence)
 - `docs/timeout-trials.md` — timeout experiment notes
-- `AGENTS.md` / `CLAUDE.md` — contributor notes (mutation/receipt guardrails, OAuth discovery paths, live-test patterns)
+- `AGENTS.md` / `CLAUDE.md` — contributor notes (mutation/receipt guardrails, ingress and `/mcp` gates, live-test patterns)

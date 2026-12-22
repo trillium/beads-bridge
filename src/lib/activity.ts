@@ -8,7 +8,7 @@
 // REUSED, never re-implemented (task-ksmy1 foundation):
 // - Session/caller identity: recorded INSIDE the follow-on request scope,
 //   so `tool` + `caller` come from currentScope() — the exact caller key
-//   (OAuth clientId | loopback-local | anonymous) heartbeat uses. No new
+//   (loopback-local | anonymous) heartbeat uses. No new
 //   identity model.
 // - Loop prevention: tools in HEARTBEAT_EXCLUDED_TOOLS (heartbeat,
 //   relay_status, timeout_probe) are never recorded, and the /live
@@ -69,7 +69,7 @@ export interface ActivityEvent {
   tool: string
   /** Tool outcome: ok, or error (isError / HTTP 5xx). */
   outcome: 'ok' | 'error'
-  /** Follow-on caller key: OAuth clientId | loopback-local | anonymous. */
+  /** Follow-on caller key: loopback-local | anonymous. */
   caller: string
   /** MCP session id header, when the client sent one. */
   sessionId: string | null

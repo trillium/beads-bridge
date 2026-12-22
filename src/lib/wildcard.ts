@@ -14,9 +14,9 @@
 // cannot be registered even by accident.
 //
 // Authorization: the `capability` tool is registered inside the same
-// createMcpHandler server as every other tool, behind the same
-// withMcpAuth(required: true) bearer gate and the public-ingress access
-// gate (src/lib/access-gate.ts). No new route, no gate change, no caller
+// createMcpHandler server as every other tool, behind the same /mcp
+// service-key gate (src/routes/mcp.ts) and the public-ingress access gate
+// (src/lib/access-gate.ts). No new route, no gate change, no caller
 // escalation — handlers receive the authenticated caller name for
 // attribution (provenance in results) and run with the ambient server
 // authority of any other tool handler. Pure functions + tiny IO.

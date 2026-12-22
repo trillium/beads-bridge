@@ -1,5 +1,5 @@
 // /search/mcp: the bridge's second endpoint serves search_everywhere behind
-// the same two gates as /mcp (spec item 6 of the approved search plan), and
+// the same gate as /mcp (the gateway's loopback service key only), and
 // /mcp itself never lists it — the chatgpt, grok and gemini gateway groups
 // include /mcp whole.
 //
@@ -12,15 +12,12 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
-import { BASE, toolKey } from '../config'
-import { audienceResources, mcpResource, mintTokenPair, normalizeResource, searchResource } from '../lib/oauth'
+import { toolKey } from '../config'
 import { recentEvents, resetActivity } from '../lib/activity'
 import { mcpRouter } from './mcp'
-import { oauthRouter } from './oauth'
 import { SEARCH_PATH, searchRouter } from './search'
 
 beforeEach(() => {
-  process.env.OAUTH_STORE_PATH = join(mkdtempSync(join(tmpdir(), 'search-auth-test-')), 'store.json')
   process.env.MCP_TELEMETRY_DIR = mkdtempSync(join(tmpdir(), 'search-auth-tel-'))
 })
 
@@ -39,7 +36,6 @@ async function listen(handler: Parameters<typeof createServer>[1]): Promise<stri
 async function bridge(): Promise<string> {
   const app = express()
   app.use(express.json({ limit: '2mb' }))
-  app.use(oauthRouter)
   app.use(searchRouter)
   app.use(mcpRouter)
   return listen(app)
@@ -78,34 +74,13 @@ async function tools(url: string, headers: Record<string, string>): Promise<Arra
 }
 
 describe('/search/mcp gates', () => {
-  it('refuses anonymous and garbage callers with a challenge naming its own metadata', async () => {
+  it('refuses anonymous and garbage callers with a JSON-RPC 401 and no tools', async () => {
     const base = await bridge()
     for (const headers of [{}, bearer('bb_at_nope')]) {
       const r = await rpc(`${base}${SEARCH_PATH}`, LIST, headers)
       assert.equal(r.status, 401)
-      assert.match(r.headers.get('www-authenticate') ?? '', /oauth-protected-resource\/search\/mcp/)
-    }
-  })
-
-  it('serves its own discovery metadata, so a client can sign in for it', async () => {
-    const base = await bridge()
-    const res = await fetch(`${base}/.well-known/oauth-protected-resource/search/mcp`)
-    assert.equal(res.status, 200)
-    assert.equal(((await res.json()) as { resource?: string }).resource, `${BASE}/search/mcp`)
-    assert.equal((await fetch(`${base}/.well-known/oauth-authorization-server/search/mcp`)).status, 200)
-    // The OAuth server grants it as an audience (authorize and token both
-    // read normalizeResource), or a client could never get a token for it.
-    assert.equal(normalizeResource(BASE, `${BASE}/search/mcp`), `${BASE}/search/mcp`)
-  })
-
-  it('refuses a token minted for every other audience', async () => {
-    const base = await bridge()
-    const others = audienceResources(BASE).filter((r) => r !== searchResource(BASE))
-    assert.ok(others.includes(mcpResource(BASE)) && others.length >= 10, others.join(' '))
-    for (const resource of others) {
-      const pair = mintTokenPair('search-vs-other', ['mcp'], resource)
-      const r = await rpc(`${base}${SEARCH_PATH}`, INIT, bearer(pair.accessToken))
-      assert.equal(r.status, 401, `a ${resource} token must not open /search/mcp`)
+      assert.equal(r.json?.error?.code, -32001)
+      assert.equal(r.json?.result, undefined)
     }
   })
 
@@ -133,28 +108,18 @@ describe('/search/mcp gates', () => {
     assert.match(marks[0], /jungle-bearer-mismatch 401 POST \/search\/mcp — .*ops\/jungle-register-bearer\.sh/)
   })
 
-  it('a search token never opens /mcp', async () => {
+  it('the loopback service key lists exactly search_everywhere, with try-it-first guidance', async () => {
     const base = await bridge()
-    const pair = mintTokenPair('search-only', ['mcp'], searchResource(BASE))
-    assert.equal((await rpc(`${base}/mcp`, INIT, bearer(pair.accessToken))).status, 401)
-  })
-
-  it('the loopback service key and its own audience list exactly search_everywhere, with try-it-first guidance', async () => {
-    const base = await bridge()
-    const own = mintTokenPair('search-client', ['mcp'], searchResource(BASE))
-    for (const headers of [bearer(toolKey), bearer(own.accessToken)]) {
-      const listed = await tools(`${base}${SEARCH_PATH}`, headers)
-      assert.deepEqual(listed.map((t) => t.name), ['search_everywhere'])
-      assert.match(listed[0].description ?? '', /^Try this first for find, where did I and what do we know questions\./)
-    }
+    const listed = await tools(`${base}${SEARCH_PATH}`, bearer(toolKey))
+    assert.deepEqual(listed.map((t) => t.name), ['search_everywhere'])
+    assert.match(listed[0].description ?? '', /^Try this first for find, where did I and what do we know questions\./)
   })
 })
 
 describe('/mcp never lists search_everywhere', () => {
   it('is absent from the main endpoint the chatgpt, grok and gemini groups include whole', async () => {
     const base = await bridge()
-    const pair = mintTokenPair('mcp-client', ['mcp'], mcpResource(BASE))
-    const names = (await tools(`${base}/mcp`, bearer(pair.accessToken))).map((t) => t.name)
+    const names = (await tools(`${base}/mcp`, bearer(toolKey))).map((t) => t.name)
     assert.ok(names.includes('retrieval_search'), 'the /mcp list was read')
     assert.ok(!names.some((n) => n === 'search_everywhere' || n.endsWith('__search_everywhere')), names.join(', '))
   })
