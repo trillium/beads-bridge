@@ -1,0 +1,691 @@
+#!/usr/bin/python3
+"""Fleet shell wrapper. Runs as the forced command of the fleet-shell ssh key.
+
+Reads one JSON line on stdin and writes one JSON line on stdout. Exit 0 after
+answering, 77 when ~/.config/fleet-shell/off exists, 2 on a bad request.
+Python 3.9 standard library only; macOS and Linux.
+
+A request without "v" is the original protocol and keeps its original
+behavior exactly: {"command", "timeout_s", "cwd"} runs the command and kills
+its process group at the limit. A request with "v": 2 names an "op":
+
+  run     command, timeout_s (1-50), cwd, background, job_id (optional).
+          The command runs as a job. If it ends inside timeout_s the answer
+          has exit_code, stdout and stderr as before and the job is removed;
+          otherwise it keeps running and the answer has job_id, the merged
+          output so far and next_offset. background true answers at once.
+  read    job_id, offset (negative counts from the end), max_bytes.
+  wait    job_id, timeout_s (1-45), offset, max_bytes: read once the job ends
+          or the time is up, whichever is first.
+  kill    job_id: SIGTERM to the job's process group, SIGKILL after 3 s.
+  list    limit: jobs on this computer, newest first.
+  status  job_ids, tail_bytes: state and output tail of each, for the
+          fleet-wide list. It marks nothing seen.
+
+Every v2 answer except status carries finished_jobs: jobs that went to the
+background and ended since an answer last reported them.
+
+Jobs are folders under ~/.local/state/fleet-shell/jobs/<id>/:
+  meta.json   command, cwd, start time
+  pid.json    the command's pid and process group
+  out.log     stdout and stderr merged in arrival order
+  err.ranges  [offset, length] runs of out.log that came from stderr
+  exit.json   exit code and end time, written before the job counts as ended
+  lock        held by the job's supervisor for as long as it lives, so a
+              job with no exit.json and a free lock is "lost" (its supervisor
+              died, for example in a restart)
+  background  present once a run answered before the job ended
+  seen        present once an answer reported the job ended
+Finished jobs are removed after 7 days, oldest first past 1 GiB in total.
+"""
+import errno, fcntl, json, os, re, secrets, select, selectors, shutil, signal, subprocess, sys, time
+
+KEEP = 50000
+OFF = os.path.expanduser("~/.config/fleet-shell/off")
+JOBS = os.path.expanduser("~/.local/state/fleet-shell/jobs")
+LOG_CAP = 64 * 1024 * 1024
+TOTAL_CAP = 1024 * 1024 * 1024
+KEEP_DAYS = 7
+READ_MAX = 200000
+# A foreground run removes its job the moment it answers, so a finished job
+# still without the background marker this long after it ended belongs to a
+# run whose answer never arrived (its ssh dropped): report it like any other.
+ORPHAN_S = 60
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+class Refuse(Exception):
+    pass
+
+
+# ---- the original protocol ---------------------------------------------------
+def tail(b):
+    s = b.decode("utf-8", "replace")
+    return (s[-KEEP:], len(s) > KEEP)
+
+
+def legacy_run(req):
+    try:
+        command = req["command"]
+        timeout_s = max(1, min(50, int(req.get("timeout_s", 30))))
+        cwd = os.path.expanduser(req.get("cwd") or "~")
+        if not isinstance(command, str) or not command or len(command) > 8000:
+            raise ValueError("bad command")
+    except Exception as e:
+        print(json.dumps({"refused": "bad request: %s" % e}))
+        return 2
+    if not os.path.isdir(cwd):
+        print(json.dumps({"refused": "cwd is not a folder: %s" % cwd}))
+        return 2
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    t0 = time.time()
+    p = subprocess.Popen([shell, "-lc", command], cwd=cwd, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         start_new_session=True)
+
+    def kill(*_):
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except Exception:
+            pass
+        os._exit(1)
+
+    for s in (signal.SIGHUP, signal.SIGTERM, signal.SIGPIPE):
+        signal.signal(s, kill)
+    timed_out = False
+    try:
+        out, err = p.communicate(timeout=timeout_s)
+        code = p.returncode
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except Exception:
+            pass
+        try:
+            out, err = p.communicate(timeout=3)
+        except Exception:
+            out, err = b"", b""
+        code = 124
+    so, t1 = tail(out)
+    se, t2 = tail(err)
+    if code is not None and code < 0 and not timed_out:
+        code = 128 - code
+    print(json.dumps({"exit_code": code, "timed_out": timed_out, "stdout": so,
+                      "stderr": se, "truncated": t1 or t2,
+                      "duration_ms": int((time.time() - t0) * 1000)}))
+    return 0
+
+
+# ---- job files ---------------------------------------------------------------
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def new_id():
+    return time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(2)
+
+
+def job_dir(jid):
+    if not isinstance(jid, str) or not ID_RE.match(jid) or jid in (".", ".."):
+        raise Refuse("bad job_id")
+    return os.path.join(JOBS, jid)
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+
+def touch(path):
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+    except OSError:
+        pass
+
+
+def size_of(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def state_of(d):
+    """(state, exit record): finished, running or lost."""
+    ex = read_json(os.path.join(d, "exit.json"))
+    if ex is not None:
+        return "finished", ex
+    try:
+        fd = os.open(os.path.join(d, "lock"), os.O_RDONLY)
+    except OSError:
+        return "lost", None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return "running", None
+        # The supervisor writes exit.json before it lets go of the lock.
+        ex = read_json(os.path.join(d, "exit.json"))
+        return ("finished", ex) if ex is not None else ("lost", None)
+    finally:
+        os.close(fd)
+
+
+class _Alarm(Exception):
+    pass
+
+
+def _alarm(*_):
+    raise _Alarm()
+
+
+def wait_ended(d, timeout_s):
+    """Block until the job's supervisor lets go of its lock or timeout_s passes."""
+    try:
+        fd = os.open(os.path.join(d, "lock"), os.O_RDONLY)
+    except OSError:
+        return
+    old = signal.signal(signal.SIGALRM, _alarm)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, max(0.01, timeout_s))
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+        except _Alarm:
+            pass
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+        os.close(fd)
+
+
+def job_summary(jid, d, st, ex, meta=None):
+    meta = meta or read_json(os.path.join(d, "meta.json")) or {}
+    started = meta.get("started_ts")
+    ended = ex.get("ended_ts") if ex else None
+    runtime = None
+    if started is not None and st != "lost":
+        runtime = (ended if ended is not None else time.time()) - started
+    return {"job_id": jid, "state": st,
+            "exit_code": ex.get("exit_code") if ex else None,
+            "started": meta.get("started"), "ended": ex.get("ended") if ex else None,
+            "runtime_ms": int(runtime * 1000) if runtime is not None else None,
+            "output_bytes": size_of(os.path.join(d, "out.log"))}
+
+
+def all_jobs():
+    try:
+        names = os.listdir(JOBS)
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        if not ID_RE.match(n):
+            continue
+        d = os.path.join(JOBS, n)
+        meta = read_json(os.path.join(d, "meta.json"))
+        if meta is None:
+            continue
+        out.append((meta.get("started_ts") or 0, n, d, meta))
+    out.sort(reverse=True)
+    return out
+
+
+# ---- the supervisor ----------------------------------------------------------
+def supervise(d, command, cwd, shell, jid, ready_w, lock_fd):
+    """Runs in the forked child, in its own session: owns the job to its end."""
+    devnull = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(devnull, fd)
+    keep = {0, 1, 2, ready_w, lock_fd}
+    for fd in range(3, 256):
+        if fd not in keep:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    out_fd = os.open(os.path.join(d, "out.log"), os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+    t0 = time.time()
+    env = dict(os.environ, FLEET_SHELL_JOB_ID=jid)
+    try:
+        p = subprocess.Popen([shell, "-lc", command], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    except Exception as e:
+        os.write(out_fd, ("fleet shell could not start the command: %s\n" % e).encode())
+        write_json(os.path.join(d, "err.ranges"), [])
+        t1 = time.time()
+        write_json(os.path.join(d, "exit.json"), {"exit_code": 127, "signal": None, "ended": iso(t1),
+                                                   "ended_ts": t1, "duration_ms": int((t1 - t0) * 1000),
+                                                   "log_truncated": False})
+        os.close(ready_w)
+        return
+    write_json(os.path.join(d, "pid.json"), {"pid": p.pid, "pgid": p.pid, "supervisor": os.getpid()})
+    os.write(ready_w, b"r")
+
+    written, dropped, ranges = 0, False, []
+    sel = selectors.DefaultSelector()
+    sel.register(p.stdout, selectors.EVENT_READ, "out")
+    sel.register(p.stderr, selectors.EVENT_READ, "err")
+    open_streams, exited_at = 2, None
+    while open_streams:
+        if exited_at is None and p.poll() is not None:
+            exited_at = time.time()
+        # A command that leaves a background child holding its output open
+        # still ends when its shell exits; the child keeps running, unread.
+        if exited_at is not None and time.time() - exited_at > 2:
+            break
+        for key, _ in sel.select(timeout=0.5):
+            chunk = os.read(key.fileobj.fileno(), 65536)
+            if not chunk:
+                sel.unregister(key.fileobj)
+                open_streams -= 1
+                continue
+            if written + len(chunk) > LOG_CAP:
+                chunk = chunk[:max(0, LOG_CAP - written)]
+                dropped = True
+            if not chunk:
+                continue
+            os.write(out_fd, chunk)
+            if key.data == "err":
+                if ranges and ranges[-1][0] + ranges[-1][1] == written:
+                    ranges[-1][1] += len(chunk)
+                else:
+                    ranges.append([written, len(chunk)])
+            written += len(chunk)
+    sel.close()
+    for s in (p.stdout, p.stderr):
+        try:
+            s.close()
+        except Exception:
+            pass
+    code = p.wait()
+    sig = -code if code < 0 else None
+    if code < 0:
+        code = 128 - code
+    os.close(out_fd)
+    write_json(os.path.join(d, "err.ranges"), ranges)
+    t1 = time.time()
+    rec = {"exit_code": code, "signal": sig, "ended": iso(t1), "ended_ts": t1,
+           "duration_ms": int((t1 - t0) * 1000), "log_truncated": dropped}
+    killed = read_json(os.path.join(d, "kill.json"))
+    if killed:
+        rec["killed"] = killed
+    # Order matters: exit.json first, then wake the foreground waiter by
+    # closing the ready pipe, then exit and so release the lock.
+    write_json(os.path.join(d, "exit.json"), rec)
+    os.close(ready_w)
+
+
+def start_job(jid, command, cwd, shell):
+    d = job_dir(jid)
+    os.makedirs(JOBS, mode=0o700, exist_ok=True)
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        raise Refuse("job %s already exists" % jid)
+    t = time.time()
+    write_json(os.path.join(d, "meta.json"), {"job_id": jid, "command": command, "cwd": cwd,
+                                               "started": iso(t), "started_ts": t})
+    # Take the lock before forking: the child inherits the same open file, so
+    # the job never shows as lost between its folder appearing and its start.
+    lock_fd = os.open(os.path.join(d, "lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(r)
+            os.setsid()
+            supervise(d, command, cwd, shell, jid, w, lock_fd)
+        except BaseException:
+            pass
+        finally:
+            os._exit(0)
+    os.close(w)
+    os.close(lock_fd)
+    return d, r
+
+
+def read_ready(r, timeout_s):
+    """Wait for the supervisor's ready byte; False if it ended without one."""
+    ready, _, _ = select.select([r], [], [], timeout_s)
+    if not ready:
+        return True
+    return os.read(r, 1) == b"r"
+
+
+def split_output(d):
+    """stdout and stderr of a finished job, from out.log and err.ranges."""
+    try:
+        with open(os.path.join(d, "out.log"), "rb") as f:
+            data = f.read()
+    except OSError:
+        data = b""
+    ranges = read_json(os.path.join(d, "err.ranges")) or []
+    out, err, pos = [], [], 0
+    for off, n in ranges:
+        out.append(data[pos:off])
+        err.append(data[off:off + n])
+        pos = off + n
+    out.append(data[pos:])
+    return b"".join(out), b"".join(err)
+
+
+def utf8_end(data, at_end):
+    """Length of data without a split UTF-8 character at its end, unless at_end."""
+    if at_end or not data:
+        return len(data)
+    for back in range(1, min(4, len(data)) + 1):
+        b = data[-back]
+        if b & 0xC0 == 0x80:
+            continue
+        if b & 0x80 == 0:
+            return len(data)
+        need = 2 if b & 0xE0 == 0xC0 else 3 if b & 0xF0 == 0xE0 else 4
+        return len(data) - back if back < need else len(data)
+    return len(data)
+
+
+def read_chunk(d, st, offset, max_bytes):
+    path = os.path.join(d, "out.log")
+    size = size_of(path)
+    if offset < 0:
+        offset = max(0, size + offset)
+    offset = min(offset, size)
+    with open(path, "rb") as f:
+        f.seek(offset)
+        data = f.read(max_bytes)
+        # Starting inside a character: move to the next whole one.
+        skip = 0
+        while skip < min(3, len(data)) and data[skip] & 0xC0 == 0x80:
+            skip += 1
+        data = data[skip:]
+        offset += skip
+    n = utf8_end(data, st != "running" and offset + len(data) >= size)
+    return {"text": data[:n].decode("utf-8", "replace"), "offset": offset,
+            "next_offset": offset + n, "size": size, "more": offset + n < size}
+
+
+def tail_text(d, n, size=None):
+    """The last n bytes of out.log, ending at size when given."""
+    path = os.path.join(d, "out.log")
+    if size is None:
+        size = size_of(path)
+    start = max(0, size - n)
+    try:
+        with open(path, "rb") as f:
+            f.seek(start)
+            data = f.read(size - start)
+    except OSError:
+        return ""
+    return data.decode("utf-8", "replace")
+
+
+# ---- housekeeping and notices ------------------------------------------------
+def prune():
+    os.makedirs(JOBS, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(JOBS, ".prune.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        now = time.time()
+        ended, total = [], 0
+        for started, jid, d, meta in all_jobs():
+            st, ex = state_of(d)
+            sz = size_of(os.path.join(d, "out.log"))
+            total += sz
+            if st == "running":
+                continue
+            when = (ex or {}).get("ended_ts") or started
+            if now - when > KEEP_DAYS * 86400:
+                shutil.rmtree(d, ignore_errors=True)
+                total -= sz
+            else:
+                ended.append((when, d, sz))
+        ended.sort()
+        while total > TOTAL_CAP and ended:
+            _, d, sz = ended.pop(0)
+            shutil.rmtree(d, ignore_errors=True)
+            total -= sz
+    finally:
+        os.close(fd)
+
+
+def finished_notices(skip=()):
+    """Jobs that went to the background and ended, not yet reported; marks them seen."""
+    try:
+        os.makedirs(JOBS, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(JOBS, ".notice.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return []
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        now, out = time.time(), []
+        for started, jid, d, meta in all_jobs():
+            if jid in skip or os.path.exists(os.path.join(d, "seen")):
+                continue
+            st, ex = state_of(d)
+            if st == "running":
+                continue
+            ended = (ex or {}).get("ended_ts") or started
+            if not os.path.exists(os.path.join(d, "background")) and now - ended < ORPHAN_S:
+                continue
+            s = job_summary(jid, d, st, ex, meta)
+            s["command"] = (meta.get("command") or "")[:200]
+            out.append(s)
+            touch(os.path.join(d, "seen"))
+            if len(out) == 20:
+                break
+        return out
+    finally:
+        os.close(fd)
+
+
+# ---- v2 operations -----------------------------------------------------------
+def int_arg(req, key, default, lo, hi):
+    v = req.get(key, default)
+    if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+        raise Refuse("%s must be an integer from %d to %d" % (key, lo, hi))
+    return v
+
+
+def existing(req):
+    d = job_dir(req.get("job_id"))
+    if not os.path.isfile(os.path.join(d, "meta.json")):
+        raise Refuse("no job %s on this computer" % req.get("job_id"))
+    return req["job_id"], d
+
+
+def op_run(req):
+    command = req.get("command")
+    if not isinstance(command, str) or not command or len(command) > 8000:
+        raise Refuse("bad request: command must be a string of 1 to 8,000 characters")
+    timeout_s = int_arg(req, "timeout_s", 30, 1, 50)
+    background = bool(req.get("background"))
+    cwd = os.path.expanduser(req.get("cwd") or "~")
+    if not os.path.isdir(cwd):
+        raise Refuse("cwd is not a folder: %s" % cwd)
+    jid = req.get("job_id") or new_id()
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    t0 = time.time()
+    d, r = start_job(jid, command, cwd, shell)
+    started = read_ready(r, 10)
+    done = not started
+    if started and not background:
+        remaining = max(0.0, timeout_s - (time.time() - t0))
+        ready, _, _ = select.select([r], [], [], remaining)
+        done = bool(ready)
+    os.close(r)
+    st, ex = state_of(d)
+    if done and st == "running":
+        # The pipe closed a moment before exit.json became readable.
+        wait_ended(d, 3)
+        st, ex = state_of(d)
+    if st != "running":
+        out, err = split_output(d)
+        so, t1 = tail(out)
+        se, t2 = tail(err)
+        res = {"done": True, "job_id": jid, "state": st, "exit_code": (ex or {}).get("exit_code"),
+               "timed_out": False, "stdout": so, "stderr": se, "truncated": t1 or t2,
+               "duration_ms": int((time.time() - t0) * 1000)}
+        if (ex or {}).get("log_truncated"):
+            res["log_truncated"] = True
+        shutil.rmtree(d, ignore_errors=True)
+        return res
+    touch(os.path.join(d, "background"))
+    size = size_of(os.path.join(d, "out.log"))
+    so, t1 = tail(tail_text(d, KEEP * 4, size).encode("utf-8", "replace"))
+    return {"done": False, "job_id": jid, "state": "running", "exit_code": None,
+            "output": so, "truncated": t1 or size > KEEP * 4, "next_offset": size,
+            "duration_ms": int((time.time() - t0) * 1000)}
+
+
+def op_read(req, wait_s=None):
+    jid, d = existing(req)
+    offset = req.get("offset", 0)
+    if isinstance(offset, bool) or not isinstance(offset, int):
+        raise Refuse("offset must be an integer")
+    max_bytes = int_arg(req, "max_bytes", KEEP, 1, READ_MAX)
+    t0 = time.time()
+    st, ex = state_of(d)
+    if wait_s and st == "running":
+        wait_ended(d, wait_s)
+        st, ex = state_of(d)
+    res = job_summary(jid, d, st, ex)
+    res["done"] = st != "running"
+    res.update(read_chunk(d, st, offset, max_bytes))
+    if wait_s is not None:
+        res["waited_ms"] = int((time.time() - t0) * 1000)
+    if res["done"]:
+        touch(os.path.join(d, "seen"))
+    return res
+
+
+def op_kill(req):
+    jid, d = existing(req)
+    st, ex = state_of(d)
+    if st != "running":
+        touch(os.path.join(d, "seen"))
+        res = job_summary(jid, d, st, ex)
+        res.update(done=True, killed=False, note="the job had already ended" if st == "finished"
+                   else "the job's supervisor is gone; nothing was signalled")
+        return res
+    pid = read_json(os.path.join(d, "pid.json")) or {}
+    pgid = pid.get("pgid")
+    if not isinstance(pgid, int) or pgid <= 1:
+        raise Refuse("job %s has no process group recorded yet" % jid)
+    sent = []
+    for sig, grace in ((signal.SIGTERM, 3), (signal.SIGKILL, 3)):
+        write_json(os.path.join(d, "kill.json"), {"signal": int(sig), "at": iso(time.time())})
+        try:
+            os.killpg(pgid, sig)
+            sent.append(sig.name)
+        except ProcessLookupError:
+            pass
+        except PermissionError as e:
+            raise Refuse("could not signal job %s: %s" % (jid, e))
+        wait_ended(d, grace)
+        st, ex = state_of(d)
+        if st != "running":
+            break
+    res = job_summary(jid, d, st, ex)
+    res.update(done=st != "running", killed=st != "running", signals=sent)
+    if res["done"]:
+        touch(os.path.join(d, "seen"))
+    return res
+
+
+def op_list(req):
+    limit = int_arg(req, "limit", 20, 1, 100)
+    out = []
+    for started, jid, d, meta in all_jobs()[:limit]:
+        st, ex = state_of(d)
+        s = job_summary(jid, d, st, ex, meta)
+        s.update(command=(meta.get("command") or "")[:200], cwd=meta.get("cwd"),
+                 background=os.path.exists(os.path.join(d, "background")))
+        out.append(s)
+    return {"jobs": out}
+
+
+def op_status(req):
+    ids = req.get("job_ids")
+    if not isinstance(ids, list) or len(ids) > 200:
+        raise Refuse("job_ids must be a list of at most 200 ids")
+    n = int_arg(req, "tail_bytes", 400, 0, 4000)
+    jobs, missing = {}, []
+    for jid in ids:
+        try:
+            d = job_dir(jid)
+        except Refuse:
+            missing.append(jid)
+            continue
+        if not os.path.isfile(os.path.join(d, "meta.json")):
+            missing.append(jid)
+            continue
+        st, ex = state_of(d)
+        s = job_summary(jid, d, st, ex)
+        s["tail"] = tail_text(d, n) if n else ""
+        jobs[jid] = s
+    return {"jobs": jobs, "missing": missing}
+
+
+OPS = {"run": op_run, "read": op_read, "list": op_list, "kill": op_kill, "status": op_status,
+       "wait": lambda req: op_read(req, wait_s=int_arg(req, "timeout_s", 30, 1, 45))}
+
+
+def v2(req):
+    op = req.get("op", "run")
+    if op not in OPS:
+        raise Refuse("unknown op %s" % op)
+    try:
+        prune()
+    except OSError:
+        pass
+    res = OPS[op](req)
+    res["v"] = 2
+    if op != "status":
+        skip = (res.get("job_id"),) if res.get("done") else ()
+        res["finished_jobs"] = finished_notices(skip)
+    return res
+
+
+def main():
+    if os.path.exists(OFF):
+        print(json.dumps({"refused": "off"}))
+        return 77
+    line = sys.stdin.readline()
+    try:
+        req = json.loads(line)
+        if not isinstance(req, dict):
+            raise ValueError("not an object")
+    except Exception as e:
+        print(json.dumps({"refused": "bad request: %s" % e}))
+        return 2
+    if "v" not in req:
+        return legacy_run(req)
+    try:
+        res = v2(req)
+    except Refuse as e:
+        print(json.dumps({"v": 2, "refused": str(e)}))
+        return 2
+    sys.stdout.write(json.dumps(res) + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

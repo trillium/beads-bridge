@@ -444,3 +444,5 @@ Duet sees a trimmed tool set instead of the whole gateway on `/jungle/mcp`.
 - Not part of the `JUNGLE_LIVE=1` beads-bridge-only parity set in
   `src/routes/jungle-parity.test.ts`: the group carries other servers besides
   `beads-bridge`.
+- Its `fleet-shell` server is the fleet shell (`docs/fleet-shell.md`): per
+  computer `run` and background-job tools, plus the fleet-wide `recent_jobs`.
