@@ -72,7 +72,7 @@ line.
 # search everywhere — "search door"
 read at 2026-12-22T11:00:00.000Z — every age below is relative to this read; up to 10 rows per section
 
-## Beads (2 across 3 stores)
+## Beads (1 across 3 stores)
 - task-qgplz [task] — Capability and version contract [closed] (bridge, mcp) — touched 2026-12-20T09:15:00.000Z (2 days ago, touch time — not the action's own time)
 
 ## Infinitary (tasks 1, cards 1, knowledge 0)
