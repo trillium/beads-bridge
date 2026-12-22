@@ -122,4 +122,4 @@ python3 -m unittest ops/fleet-shell/test_fleet_shell.py
 ```
 
 They run the real wrapper and server, with each computer a scratch home
-folder and only the ssh hop replaced; `pnpm test` runs them too.
+folder and only the ssh hop replaced; `bun run test` runs them too.
