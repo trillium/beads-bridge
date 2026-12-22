@@ -19,7 +19,7 @@ import {
   searchEverywhere,
   type BeadsSearch,
 } from './search-everywhere'
-import type { RetrievalRow } from './retrieval'
+import { RETRIEVAL_MAX_LIMIT, type RetrievalRow, type StoreError } from './retrieval'
 
 // ── Stand-in Infinitary group endpoint ─────────────────────────────────────
 
@@ -138,11 +138,11 @@ const BEAD_ROWS: RetrievalRow[] = [
   { store: 'inbox', id: 'inbox-ne9t', title: 'Search door for Claude and Duet', status: 'open', labels: [], updatedAt: '2026-12-22T10:00:00Z' },
 ]
 
-function beads(rows: RetrievalRow[] = BEAD_ROWS): BeadsSearch & { asked: { query: string; opts: Parameters<BeadsSearch>[1] }[] } {
+function beads(rows: RetrievalRow[] = BEAD_ROWS, errors: StoreError[] = []): BeadsSearch & { asked: { query: string; opts: Parameters<BeadsSearch>[1] }[] } {
   const asked: { query: string; opts: Parameters<BeadsSearch>[1] }[] = []
   const search: BeadsSearch = async (query, opts) => {
     asked.push({ query, opts })
-    return { rows, errors: [], stores: ['task', 'inbox', 'brain'] }
+    return { rows, errors, stores: ['task', 'inbox', 'brain'] }
   }
   return Object.assign(search, { asked })
 }
@@ -233,6 +233,27 @@ describe('search_everywhere: both halves answer', () => {
     ])
     assert.ok(out.includes('note: 4 more Infinitary rows matched; raise limit (max 30) or narrow the words'))
   })
+
+  // federatedSearch answers its rows store by store (all of task's, then
+  // inbox's, then brain's), so a plain cut would show only the first store.
+  it('shares the Beads section across stores and says how many more matched', async () => {
+    const s = await standIn()
+    const touched = '2026-12-21T16:00:00Z'
+    const b = beads([
+      { store: 'task', id: 'task-qgplz', title: 'Capability and version contract for the search door', status: 'closed', labels: [], updatedAt: touched },
+      { store: 'task', id: 'task-lwckw', title: 'Search door start_session contract', status: 'closed', labels: [], updatedAt: touched },
+      { store: 'task', id: 'task-hdiyo', title: 'Search door refresh hint', status: 'open', labels: [], updatedAt: touched },
+      { store: 'task', id: 'task-dglgi2', title: 'Search door agent directory', status: 'open', labels: [], updatedAt: touched },
+      { store: 'inbox', id: 'inbox-ne9t', title: 'Search door for Claude and Duet', status: 'open', labels: [], updatedAt: touched },
+      { store: 'brain', id: 'brain-k3x9', title: 'Why the search door has its own endpoint', status: 'open', labels: [], updatedAt: touched },
+    ])
+    const out = await run({ query: 'search door', limit: 3 }, s, b)
+    assert.equal(b.asked[0].opts.limit, RETRIEVAL_MAX_LIMIT)
+    const beadsLines = section(out, 'Beads')
+    assert.equal(beadsLines[0], '## Beads (3 across 3 stores)')
+    assert.deepEqual(beadsLines.filter((l) => l.startsWith('- ')).map((l) => l.split(' ')[1]), ['task-qgplz', 'inbox-ne9t', 'brain-k3x9'])
+    assert.ok(beadsLines.includes('note: 3 more beads matched; raise limit (max 30) or narrow the words'), beadsLines.join('\n'))
+  })
 })
 
 // ── Empty ──────────────────────────────────────────────────────────────────
@@ -279,6 +300,26 @@ describe('search_everywhere: one half fails, the other answers', () => {
     const out = await run({ query: 'search door' }, s, broken)
     assert.deepEqual(section(out, 'Beads'), ['## Beads — no answer: failed: store guard refused task: workspace resolves to brain'])
     assert.equal(section(out, 'Infinitary')[0], '## Infinitary (tasks 4, cards 2, knowledge 1)')
+  })
+
+  // Read from a scratch bridge whose stores had no shared store host set up.
+  const NO_HOST = 'missing shared store host config'
+
+  it('every store failing is one line naming why, not "No beads matched."', async () => {
+    const s = await standIn()
+    const out = await run({ query: 'search door' }, s, beads([], ['task', 'inbox', 'brain'].map((store) => ({ store, error: NO_HOST }))))
+    assert.deepEqual(section(out, 'Beads'), [`## Beads — no answer: every store failed (3): ${NO_HOST}`])
+    assert.equal(section(out, 'Infinitary')[0], '## Infinitary (tasks 4, cards 2, knowledge 1)')
+  })
+
+  it('some stores failing keeps the rows that answered and names each failed store', async () => {
+    const s = await standIn()
+    const out = await run({ query: 'search door' }, s, beads([BEAD_ROWS[0]], ['inbox', 'brain'].map((store) => ({ store, error: NO_HOST }))))
+    assert.deepEqual(section(out, 'Beads').slice(0, 1).concat(section(out, 'Beads').slice(2)), [
+      '## Beads (1 across 3 stores)',
+      `error [inbox]: ${NO_HOST}`,
+      `error [brain]: ${NO_HOST}`,
+    ])
   })
 
   it('an unavailable connector (-32001) is one refused line', async () => {
@@ -341,12 +382,17 @@ describe('search_everywhere: one half fails, the other answers', () => {
 // ── The connector's own search tool (once the group lists one) ────────────
 
 describe('search_everywhere: the connector search tool', () => {
+  // The connector search answer's shape (rows, total, next, building): a
+  // card's key is its task's key, and knowledge carries no key or project.
   const SEARCH_ROWS = {
     rows: [
-      { kind: 'task', id: 't1', key: 'DOC-7', title: 'Write the deploy notes for the search door', state: 'active', project: 'DOC', when: Date.parse('2026-12-22T09:00:00Z') },
-      { kind: 'card', id: 'card-5f1c2a90-search-door-plan', title: 'Plan for the search door', state: 'open', project: 'DOC', when: Date.parse('2026-12-21T19:00:00Z') },
-      { kind: 'knowledge', id: 'concept-search-door', title: 'Search door', when: Date.parse('2026-12-01T12:00:00Z') },
+      { kind: 'task', id: '3f9a2c10', key: 'DOC-7', title: 'Write the deploy notes for the search door', state: 'active', project: 'docs', when: Date.parse('2026-12-22T09:00:00Z'), where: 'title', snippet: 'Write the deploy notes for the search door' },
+      { kind: 'card', id: 'card-5f1c2a90-search-door-plan', key: 'DOC-7', title: 'Plan for the search door', state: 'open', project: 'docs', when: Date.parse('2026-12-21T19:00:00Z'), where: 'title', snippet: 'Plan for the search door' },
+      { kind: 'knowledge', id: 'concept-search-door', key: null, title: 'Search door', state: 'active', project: null, when: Date.parse('2026-12-01T12:00:00Z'), where: 'title', snippet: 'One question over every record.' },
     ],
+    total: 3,
+    next: null,
+    building: false,
   }
   const withSearch = swap({
     'tools/list': (_p, id) => ok(id, { tools: [...THREE, 'infinitary__search'].map((name) => ({ name })) }),
@@ -359,8 +405,8 @@ describe('search_everywhere: the connector search tool', () => {
     assert.deepEqual(s.calls, [{ name: 'infinitary__search', args: { words: 'search door', limit: 30 } }])
     assert.deepEqual(section(out, 'Infinitary'), [
       '## Infinitary (tasks 1, cards 1, knowledge 1)',
-      '- DOC-7 [infinitary:task] — Write the deploy notes for the search door [in_progress] (active, DOC) — at 2026-12-22T09:00:00.000Z (2 hours ago)',
-      '- card-5f1c2a90-search-door-plan [infinitary:card] — Plan for the search door [open] (open, DOC) — at 2026-12-21T19:00:00.000Z (16 hours ago)',
+      '- DOC-7 [infinitary:task] — Write the deploy notes for the search door [in_progress] (active, docs) — at 2026-12-22T09:00:00.000Z (2 hours ago)',
+      '- card-5f1c2a90-search-door-plan [infinitary:card] — Plan for the search door [open] (open, DOC-7, docs) — at 2026-12-21T19:00:00.000Z (16 hours ago)',
       '- concept-search-door [infinitary:knowledge] — Search door — at 2026-12-01T12:00:00.000Z (20 days ago)',
     ])
   })
@@ -373,6 +419,19 @@ describe('search_everywhere: the connector search tool', () => {
     const inf = section(await run({ query: 'search door' }, s), 'Infinitary')
     assert.equal(inf[0], '## Infinitary (tasks 4, cards 2, knowledge 1)')
     assert.ok(inf.includes('note: infinitary__search refused: search index is rebuilding; read tasks, cards and knowledge instead'), inf.join('\n'))
+  })
+
+  it('reads tasks, cards and knowledge instead while the search index is still building', async () => {
+    const s = await standIn(swap({
+      'tools/list': (_p, id) => ok(id, { tools: [...THREE, 'infinitary__search'].map((name) => ({ name })) }),
+      'call:infinitary__search': (_p, id) => answer(id, { rows: [], total: 0, next: null, building: true }),
+    }))
+    const inf = section(await run({ query: 'search door' }, s), 'Infinitary')
+    assert.equal(inf[0], '## Infinitary (tasks 4, cards 2, knowledge 1)')
+    assert.ok(
+      inf.includes('note: infinitary__search answered while its index is still building, so rows may be missing; read tasks, cards and knowledge instead'),
+      inf.join('\n'),
+    )
   })
 })
 

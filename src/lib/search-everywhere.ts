@@ -9,7 +9,7 @@
 // fails, times out or is refused prints one line naming why, and the other
 // half still answers. The Infinitary half is plain JSON-RPC over HTTP (no MCP
 // client package), the same hop infinitary-forward.ts makes.
-import { federatedSearch, formatSearchRow, type RetrievalRow, type StoreError } from './retrieval'
+import { federatedSearch, formatSearchRow, RETRIEVAL_MAX_LIMIT, type RetrievalRow, type StoreError } from './retrieval'
 import { parseDateBounds, QueryOrderError, type DateBounds } from './query-order'
 import { assertLoopbackUpstream } from './scoped-door'
 import { infinitaryServerName, parseRpc } from './infinitary-forward'
@@ -20,7 +20,7 @@ export const SEARCH_HALF_TIMEOUT_MS = 8000
 export const SEARCH_DEFAULT_LIMIT = 10
 export const SEARCH_MAX_LIMIT = 30
 export const SEARCH_MAX_QUERY = 200
-// What retrieval_search asks each store for; the section limit then cuts.
+// What retrieval_search asks each store for; the section then shares its limit across stores.
 const BEADS_PER_STORE = 20
 
 export type SearchStatus = 'open' | 'closed' | 'all'
@@ -67,6 +67,8 @@ interface BeadsAnswer {
   rows: RetrievalRow[]
   errors: StoreError[]
   stores: string[]
+  /** Rows that matched beyond the section's limit. */
+  more: number
 }
 
 interface InfinitaryPart {
@@ -166,12 +168,19 @@ function knowledgeRow(k: Record<string, unknown>): RetrievalRow | null {
   }
 }
 
+// One row of the connector's search answer (rows of kind, id, key, title,
+// state, project, when, where, snippet). key is a task's key, and a card
+// carries its task's key, so only a task row is named by key; a card row is
+// named by its own id and lists its task's key as a label, as the cards read
+// does.
 function searchToolRow(r: Record<string, unknown>): { kind: InfinitaryKind; row: RetrievalRow } | null {
   const kind = r.kind === 'task' || r.kind === 'card' || r.kind === 'knowledge' ? r.kind : null
-  const id = typeof r.key === 'string' && r.key ? r.key : typeof r.id === 'string' ? r.id : undefined
+  const key = typeof r.key === 'string' && r.key ? r.key : undefined
+  const ownId = typeof r.id === 'string' && r.id ? r.id : undefined
+  const id = kind === 'task' ? key ?? ownId : ownId
   if (!kind || !id) return null
-  const ms = typeof r.when === 'number' ? r.when : typeof r.when === 'string' ? Date.parse(r.when) : NaN
-  const when = Number.isFinite(ms) ? new Date(ms).toISOString() : undefined
+  // when: milliseconds since the epoch, or null.
+  const when = typeof r.when === 'number' && Number.isFinite(r.when) ? new Date(r.when).toISOString() : undefined
   return {
     kind,
     row: {
@@ -179,7 +188,9 @@ function searchToolRow(r: Record<string, unknown>): { kind: InfinitaryKind; row:
       id,
       title: oneLine(r.title) || '(untitled)',
       status: kind === 'knowledge' ? undefined : searchRowStatus(r.state),
-      labels: [kind === 'knowledge' ? undefined : r.state, r.project].filter((x): x is string => typeof x === 'string' && x !== ''),
+      labels: [kind === 'knowledge' ? undefined : r.state, kind === 'card' ? key : undefined, r.project].filter(
+        (x): x is string => typeof x === 'string' && x !== '',
+      ),
       updatedAt: when,
     },
   }
@@ -331,7 +342,10 @@ async function viaThreeTools(client: RpcClient, q: InfinitaryQuery, listed: Set<
 // updated_after are applied here, to the rows it answers, so they narrow
 // exactly what the three plain reads narrow.
 async function viaSearchTool(client: RpcClient, name: string, q: InfinitaryQuery, notes: string[]): Promise<InfinitaryPart[]> {
-  const v = (await callTool(client, name, { words: q.query, limit: Math.min(50, q.limit * 3) })) as { rows?: unknown[] }
+  const v = (await callTool(client, name, { words: q.query, limit: Math.min(50, q.limit * 3) })) as { rows?: unknown[]; building?: unknown }
+  // A still-building index may leave out rows it has not reached, which would
+  // read as nothing matched; the three plain reads do not depend on it.
+  if (v?.building === true) throw new Reason('answered while its index is still building, so rows may be missing')
   const parts: Record<InfinitaryKind, RetrievalRow[]> = { task: [], card: [], knowledge: [] }
   for (const raw of v?.rows ?? []) {
     const got = searchToolRow(raw as Record<string, unknown>)
@@ -378,14 +392,28 @@ async function infinitaryHalf(q: InfinitaryQuery, upstream: string, signal: Abor
   return { parts: parts.map((p, i) => ({ ...p, rows: kept[i] })), notes }
 }
 
+// federatedSearch joins its rows store by store and then cuts, so asking it
+// for only the section's limit would let the first stores fill the section.
+// It is asked for its most rows (each store already reads its 20), and the
+// section shares its limit across stores in turn.
 async function beadsHalf(search: BeadsSearch, q: InfinitaryQuery): Promise<BeadsAnswer> {
   const { rows, errors, stores } = await search(q.query, {
     status: q.status === 'all' ? undefined : q.status,
     perStore: BEADS_PER_STORE,
-    limit: q.limit,
+    limit: RETRIEVAL_MAX_LIMIT,
     bounds: q.bounds,
   })
-  return { rows, errors, stores }
+  // Every store failed: no row could have matched, so the section prints one
+  // line naming why instead of "No beads matched." over a list of errors.
+  if (stores.length && !rows.length && stores.every((s) => errors.some((e) => e.store === s))) {
+    const whys = [...new Set(errors.map((e) => oneLine(e.error, 160)))]
+    const shown = whys.slice(0, 3).join('; ') + (whys.length > 3 ? `; and ${whys.length - 3} more` : '')
+    throw new Reason(`every store failed (${stores.length}): ${shown}`)
+  }
+  const byStore = new Map<string, RetrievalRow[]>()
+  for (const r of rows) byStore.set(r.store, [...(byStore.get(r.store) ?? []), r])
+  const kept = fairShare([...byStore.values()], q.limit).flat()
+  return { rows: kept, errors, stores, more: rows.length - kept.length }
 }
 
 const defaultBeadsSearch: BeadsSearch = (query, opts) => federatedSearch(query, opts)
@@ -469,6 +497,7 @@ export function formatSearchEverywhere(r: SearchEverywhereResult): string {
     if (!b.rows.length) lines.push(`No beads matched.`)
     for (const row of b.rows) lines.push(formatSearchRow(row, now))
     for (const e of b.errors) lines.push(`error [${e.store}]: ${oneLine(e.error)}`)
+    if (b.more > 0) lines.push(`note: ${b.more} more beads matched; raise limit (max ${SEARCH_MAX_LIMIT}) or narrow the words`)
   }
   lines.push(``)
 
