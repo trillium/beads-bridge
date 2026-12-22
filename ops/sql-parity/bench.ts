@@ -51,6 +51,13 @@ if (what === 'bundle') {
   await compare('retrieval_activity all stores', () => recentActivity({ limit: 20 }), (r) => JSON.stringify(r))
   await compare('retrieval_activity since', () => recentActivity({ limit: 20, since: '2026-10-10T00:00:00Z' }), (r) => JSON.stringify(r))
   await compare('retrieval_claimed all stores', () => claimedBeads({ limit: 20, staleAfterMs: 1000 }), (r) => JSON.stringify({ ...r, rows: r.rows.map((x) => ({ ...x, claimAgeMs: undefined })) }))
+} else if (what === 'search') {
+  // Several words, an id-looking query and a token holding a LIKE wildcard
+  // each take a different branch of the search predicate.
+  const qs = process.argv.slice(3)
+  for (const q of qs.length ? qs : ['bridge', 'beads bridge', 'sql reader login', 'retrieval search timeout fallback', 'beads-bridge', 'brain_unified', 'Résumé']) {
+    await compare(`retrieval_search(${JSON.stringify(q)}) all stores`, () => federatedSearch(q, { perStore: 20, limit: 30 }), (r) => JSON.stringify(r))
+  }
 }
 else if (what === 'snapshot-find') {
   setMode('new')

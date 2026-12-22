@@ -16,6 +16,7 @@ import {
   normalizeLabels,
   sinceToSqlUtc,
   unionAll,
+  namespaceSql,
   SqlUnsupported,
   type BeadFilter,
 } from './sql-beads'
@@ -63,6 +64,13 @@ describe('buildWhere', () => {
     const w = _internal.buildWhere({ query: 'task-0xdm4' }, T)
     assert.match(w.sql[0], /external_ref/)
     assert.equal(w.args[0], 'task-0xdm4')
+  })
+
+  it('search tokens bind raw for LOCATE; a token with a LIKE wildcard keeps LIKE, unescaped as in bd', () => {
+    const w = _internal.buildWhere({ query: 'Beads brain_unified', searchComments: true }, T)
+    assert.deepEqual(w.args, ['beads', 'beads', '%brain_unified%', '%brain_unified%', 'beads', '%brain_unified%', '%beads brain_unified%'])
+    assert.equal((w.sql[0].match(/LOCATE\(\?/g) ?? []).length, 3)
+    assert.equal((w.sql[0].match(/\?/g) ?? []).length, w.args.length)
   })
 
   it('updatedAfter is an exclusive bound', () => {
@@ -114,6 +122,27 @@ describe('unionAll', () => {
   it('both shapes pass the read-only guard', () => {
     assert.doesNotThrow(() => assertReadOnlySql(unionAll(['(SELECT id FROM issues LIMIT 5)'])))
     assert.doesNotThrow(() => assertReadOnlySql(unionAll(['(SELECT id FROM issues LIMIT 5)', '(SELECT id FROM wisps LIMIT 5)'])))
+  })
+})
+
+// bd scopes a store with `id LIKE CONCAT(prefix, '-%')`, prefix unescaped, so
+// `_` in a prefix is a wildcard. Such a pattern made Dolt scan every issue per
+// store; the implied literal prefix restores the index range, same rows.
+describe('namespaceSql', () => {
+  it("plain prefixes are bd's pattern per prefix, trailing dash dropped", () => {
+    assert.deepEqual(namespaceSql(['decide', 'decision']), { sql: '(id LIKE ? OR id LIKE ?)', args: ['decide-%', 'decision-%'] })
+    assert.deepEqual(namespaceSql(['task-']), { sql: '(id LIKE ?)', args: ['task-%'] })
+  })
+  it("a prefix with `_` keeps bd's unescaped pattern behind an implied literal prefix", () => {
+    const one = namespaceSql(['person_leads'])
+    assert.deepEqual(one.args, ['person%', 'person_leads-%'])
+    const mixed = namespaceSql(['person_leads', 'task'])
+    assert.deepEqual(mixed.args, ['person%', 'task-%', 'person_leads-%', 'task-%'])
+    assert.equal((mixed.sql.match(/\?/g) ?? []).length, mixed.args.length)
+    assert.doesNotThrow(() => assertReadOnlySql(`SELECT id FROM issues WHERE ${mixed.sql} AND status = 'open'`))
+  })
+  it('a prefix starting with a wildcard has no literal part, so only the exact pattern is used', () => {
+    assert.deepEqual(namespaceSql(['_x', 'task']), { sql: '(id LIKE ? OR id LIKE ?)', args: ['_x-%', 'task-%'] })
   })
 })
 

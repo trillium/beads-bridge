@@ -13,7 +13,7 @@
 //     and a post-rank limit.
 // Anything this port cannot reproduce faithfully THROWS (SqlUnsupported) and
 // the caller falls back to the bd subprocess path.
-import { sqlQuery, type SqlParam, type SqlRow } from './sql'
+import { sqlQuery, sqlQueryAll, type SqlParam, type SqlRow } from './sql'
 import { keysetSql, orderBySql, type CursorVal, type OrderColumn } from './query-order'
 
 export class SqlUnsupported extends Error {
@@ -95,6 +95,37 @@ export async function storePrefixes(store: string): Promise<string[]> {
   const direct = prefixes.get(store)
   if (direct?.length) return direct
   return [store]
+}
+
+// `_` and `%` are LIKE wildcards; `\` is its default escape character.
+const LIKE_META = /[_%\\]/
+
+/**
+ * bd's namespace predicate, `id LIKE CONCAT(<prefix>, '-%')` per owned prefix,
+ * with the prefix NOT escaped (bd does not escape it either, so `_` in
+ * `person_leads` is a one-character wildcard).
+ *
+ * Dolt turns `id LIKE 'task-%'` into an index range, but not a pattern with a
+ * wildcard before its end: `id LIKE 'person_leads-%'` scans the whole issues
+ * table, over a second per such store in a search. When any prefix holds a
+ * LIKE metacharacter, an implied predicate on the text before the first one
+ * (`id LIKE 'person%'`) is ANDed in front. It matches a superset of the exact
+ * predicate, so the rows are the same, and Dolt plans it as an index range.
+ */
+export function namespaceSql(prefixes: string[]): { sql: string; args: SqlParam[] } {
+  const bare = prefixes.map((p) => p.replace(/-$/, ''))
+  const exact = { sql: `(${bare.map(() => 'id LIKE ?').join(' OR ')})`, args: bare.map((p): SqlParam => `${p}-%`) }
+  if (!bare.some((p) => LIKE_META.test(p))) return exact
+  const literal = bare.map((p) => {
+    const i = p.search(LIKE_META)
+    return i < 0 ? `${p}-` : p.slice(0, i)
+  })
+  // A prefix starting with a metacharacter has no literal part to range on.
+  if (literal.some((l) => !l)) return exact
+  return {
+    sql: `((${literal.map(() => 'id LIKE ?').join(' OR ')}) AND ${exact.sql})`,
+    args: [...literal.map((l): SqlParam => `${l}%`), ...exact.args],
+  }
 }
 
 // Custom statuses/types change list defaults and validation; this port only
@@ -180,6 +211,15 @@ function likeEsc(s: string): string {
   return s // bd does NOT escape LIKE metacharacters; neither do we (parity)
 }
 
+// bd's `LOWER(col) LIKE '%<token>%'`. For a token with no LIKE metacharacter
+// that is plain substring containment, which Dolt answers with LOCATE in less
+// than half the time over descriptions and comment text. A token holding `_`,
+// `%` or `\` keeps LIKE, where they are wildcards to bd too.
+function containsSql(expr: string, token: string): { sql: string; arg: SqlParam } {
+  if (LIKE_META.test(token)) return { sql: `${expr} LIKE ?`, arg: `%${likeEsc(token)}%` }
+  return { sql: `LOCATE(?, ${expr}) > 0`, arg: token }
+}
+
 function buildWhere(f: BeadFilter, t: Tables): { sql: string[]; args: SqlParam[] } {
   const sql: string[] = []
   const args: SqlParam[] = []
@@ -190,8 +230,9 @@ function buildWhere(f: BeadFilter, t: Tables): { sql: string[]; args: SqlParam[]
     if (f.searchComments) {
       const toks = searchTokens(f.query)
       for (const tok of toks.length ? toks : [lower]) {
-        probe.push(`EXISTS (SELECT 1 FROM ${t.comments} bd_cmt WHERE bd_cmt.issue_id = ${t.main}.id AND LOWER(bd_cmt.text) LIKE ?)`)
-        probeArgs.push(`%${tok}%`)
+        const c = containsSql('LOWER(bd_cmt.text)', tok)
+        probe.push(`EXISTS (SELECT 1 FROM ${t.comments} bd_cmt WHERE bd_cmt.issue_id = ${t.main}.id AND ${c.sql})`)
+        probeArgs.push(c.arg)
       }
     }
     if (looksLikeIssueId(f.query)) {
@@ -200,13 +241,11 @@ function buildWhere(f: BeadFilter, t: Tables): { sql: string[]; args: SqlParam[]
     } else {
       const toks = searchTokens(f.query)
       const parts: string[] = []
-      if (!toks.length) {
-        parts.push('LOWER(title) LIKE ?', 'LOWER(description) LIKE ?')
-        args.push(`%${lower}%`, `%${lower}%`)
-      } else {
-        for (const tok of toks) {
-          parts.push('LOWER(title) LIKE ?', 'LOWER(description) LIKE ?')
-          args.push(`%${tok}%`, `%${tok}%`)
+      for (const tok of toks.length ? toks : [lower]) {
+        for (const col of ['LOWER(title)', 'LOWER(description)']) {
+          const c = containsSql(col, tok)
+          parts.push(c.sql)
+          args.push(c.arg)
         }
       }
       parts.push(...probe)
@@ -327,39 +366,41 @@ export function unionAll(parts: string[]): string {
   return parts.length === 1 ? parts[0].replace(/^\(([\s\S]*)\)$/, '$1') : parts.join(' UNION ALL ')
 }
 
-// One statement for all stores: per store, an issues subquery and a wisps
-// subquery (ORDER BY/LIMIT inside each), UNION ALL'd.
+// One statement per store and table (issues, then wisps when asked), run in
+// parallel over the pool and concatenated in that order, which is the order
+// one UNION ALL of the same parts returned. Dolt runs a UNION ALL's parts one
+// after another on one core, so one statement took the sum of every part.
 async function sweepRaw(stores: string[], spec: SweepSpec): Promise<RawRow[]> {
   if (!stores.length) return []
-  const parts: string[] = []
-  const params: SqlParam[] = []
+  const parts: { sql: string; params: SqlParam[]; store: string; wisp: boolean }[] = []
   for (const store of stores) {
-    const prefixes = await storePrefixes(store)
-    for (const [t, isWisp] of spec.wisps ? ([[ISSUES, 0], [WISPS, 1]] as const) : ([[ISSUES, 0]] as const)) {
+    const ns = namespaceSql(await storePrefixes(store))
+    for (const [t, isWisp] of spec.wisps ? ([[ISSUES, false], [WISPS, true]] as const) : ([[ISSUES, false]] as const)) {
       const w = buildWhere(spec.filter, t)
-      const ns = `(${prefixes.map(() => 'id LIKE ?').join(' OR ')})`
-      const where = [ns, ...w.sql].join(' AND ')
+      const where = [ns.sql, ...w.sql].join(' AND ')
       const limit = spec.sqlLimit > 0 ? ` LIMIT ${Math.floor(spec.sqlLimit)}` : ''
       const ordering = spec.order?.length ? orderBySql(spec.order) : orderSql(spec.sort)
-      parts.push(
-        `(SELECT ${selectCols(t, !!spec.withDescription)}, ? AS _store, ${isWisp} AS _wisp FROM ${t.main} WHERE ${where} ${ordering}${limit})`,
-      )
-      params.push(store, ...prefixes.map((p) => `${p.replace(/-$/, '')}-%`), ...w.args)
+      parts.push({
+        sql: `SELECT ${selectCols(t, !!spec.withDescription)} FROM ${t.main} WHERE ${where} ${ordering}${limit}`,
+        params: [...ns.args, ...w.args],
+        store,
+        wisp: isWisp,
+      })
     }
   }
-  const rows = await sqlQuery(unionAll(parts), params)
-  return rows.map(toRaw)
+  const results = await sqlQueryAll(parts)
+  return parts.flatMap((p, i) => results[i].map((r) => toRaw(r, p.store, p.wisp)))
 }
 
-function toRaw(r: SqlRow): RawRow {
+function toRaw(r: SqlRow, store: string, wisp: boolean): RawRow {
   const o: RawRow = {
     id: String(r.id),
     title: String(r.title ?? ''),
     status: r.status == null ? undefined : String(r.status),
     priority: r.priority == null ? undefined : Number(r.priority),
     comment_count: 0,
-    _store: String(r._store),
-    _wisp: Number(r._wisp) === 1,
+    _store: store,
+    _wisp: wisp,
   }
   const set = (k: 'created_at' | 'updated_at' | 'started_at' | 'closed_at', v: unknown): void => {
     if (typeof v === 'string' && v) o[k] = v
@@ -493,8 +534,9 @@ function listFilter(o: ListSweepOpts): BeadFilter {
 }
 
 /**
- * `bd list --json --limit N [--sort S] ...` for MANY stores in one round trip
- * (+1 for hydration). Rows come back per store, in bd's output order.
+ * `bd list --json --limit N [--sort S] ...` for MANY stores with no bd process
+ * (one statement per store, then hydration). Rows come back per store, in bd's
+ * output order.
  */
 export async function sqlListSweep(stores: string[], o: ListSweepOpts): Promise<Map<string, BdRow[]>> {
   await assertNoCustomStatuses()
@@ -589,7 +631,7 @@ export interface SearchSweepOpts {
   updatedBefore?: string
 }
 
-/** `bd search <q> --json --limit N [--label L]... --status S` for many stores in one round trip. */
+/** `bd search <q> --json --limit N [--label L]... --status S` for many stores with no bd process. */
 export async function sqlSearchSweep(stores: string[], query: string, o: SearchSweepOpts): Promise<Map<string, BdRow[]>> {
   await assertNoCustomStatuses()
   const status = (o.status ?? 'all').trim()
@@ -685,9 +727,9 @@ export async function sqlBeadsById(ids: string[]): Promise<Map<string, BdRow>> {
   for (const part of chunks(uniq)) {
     const ph = part.map(() => '?').join(',')
     // Two statements, not UNION ALL: Dolt plans `UNION ALL ... IN (...)` as a scan (1.4s vs 2ms).
-    const q = (t: Tables, isWisp: number): Promise<SqlRow[]> =>
-      sqlQuery(`SELECT ${selectCols(t, false)}, '' AS _store, ${isWisp} AS _wisp FROM ${t.main} WHERE id IN (${ph})`, part)
-    for (const rows of await Promise.all([q(ISSUES, 0), q(WISPS, 1)])) raws.push(...rows.map(toRaw))
+    const q = async (t: Tables, isWisp: boolean): Promise<RawRow[]> =>
+      (await sqlQuery(`SELECT ${selectCols(t, false)} FROM ${t.main} WHERE id IN (${ph})`, part)).map((r) => toRaw(r, '', isWisp))
+    for (const rows of await Promise.all([q(ISSUES, false), q(WISPS, true)])) raws.push(...rows)
   }
   const want = new Set(uniq)
   const rows = mergeWisps(raws.filter((r) => want.has(r.id)))
@@ -768,10 +810,10 @@ export async function sqlResolvePartialIds(refs: { store: string; id: string }[]
     // The hash part, to narrow the scan; an empty hash is ambiguous by construction.
     const bare = ref.id.startsWith(`${configured}-`) ? ref.id.slice(configured.length + 1) : ref.id
     if (!bare) continue
-    const ns = `(${known.map(() => 'id LIKE ?').join(' OR ')})`
-    const args: SqlParam[] = [...known.map((p) => `${p}-%`), bare]
+    const ns = namespaceSql(known)
+    const args: SqlParam[] = [...ns.args, bare]
     const q = (table: string): Promise<SqlRow[]> =>
-      sqlQuery(`SELECT id FROM ${table} WHERE ${ns} AND LOCATE(?, id) > 0 ORDER BY id`, args)
+      sqlQuery(`SELECT id FROM ${table} WHERE ${ns.sql} AND LOCATE(?, id) > 0 ORDER BY id`, args)
     const rows = (await Promise.all([q('issues'), q('wisps')])).flat()
     const got = resolvePartialId(ref.id, [...new Set(rows.map((r) => String(r.id)))], prefixes)
     if (got.kind === 'ok') out.set(ref.id, got.id)
@@ -888,11 +930,11 @@ export async function sqlChildren(
     for (const p of part) {
       const prefixes = await storePrefixes(p.store)
       const w = buildWhere(listFilter({ limit, parentId: p.id }), ISSUES)
-      const ns = `(${prefixes.map(() => 'id LIKE ?').join(' OR ')})`
+      const ns = namespaceSql(prefixes)
       sqlParts.push(
-        `(SELECT id, title, ? AS _parent FROM issues WHERE ${[ns, ...w.sql].join(' AND ')} ${orderSql('')} LIMIT ${limit + 1})`,
+        `(SELECT id, title, ? AS _parent FROM issues WHERE ${[ns.sql, ...w.sql].join(' AND ')} ${orderSql('')} LIMIT ${limit + 1})`,
       )
-      params.push(p.id, ...prefixes.map((x) => `${x.replace(/-$/, '')}-%`), ...w.args)
+      params.push(p.id, ...ns.args, ...w.args)
     }
     for (const r of await sqlQuery(unionAll(sqlParts), params)) {
       out.get(String(r._parent))?.push({ id: String(r.id), title: String(r.title ?? '') })

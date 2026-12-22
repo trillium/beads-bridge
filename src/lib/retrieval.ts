@@ -149,7 +149,7 @@ export async function federatedSearch(
         return { rows: [], error: (e instanceof Error ? e.message : String(e)).slice(0, 200) }
       }
     })
-  // One statement for the whole sweep instead of one `bd search` per store.
+  // The whole sweep over the SQL pool instead of one `bd search` process per store.
   const viaSql = async (): Promise<{ rows: RetrievalRow[]; error?: string }[]> => {
     const q = query.trim()
     const dateSql = {
