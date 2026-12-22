@@ -43,12 +43,17 @@ export function setInfinitaryForwarder(f: ForwardCaller | undefined): void {
   activeCaller = f
 }
 
-/** Gateway tool naming is `<server>__<tool>`; the server name is the one registered on Jungle. */
-export function remoteToolName(tool: InfinitaryReadTool): string {
-  return `${process.env.BRIDGE_INFINITARY_SERVER_NAME?.trim() || 'infinitary'}__${tool}`
+/** The Infinitary connector's server name as registered on Jungle. */
+export function infinitaryServerName(): string {
+  return process.env.BRIDGE_INFINITARY_SERVER_NAME?.trim() || 'infinitary'
 }
 
-function parseRpc(body: string): Record<string, unknown> {
+/** Gateway tool naming is `<server>__<tool>`. */
+export function remoteToolName(tool: InfinitaryReadTool): string {
+  return `${infinitaryServerName()}__${tool}`
+}
+
+export function parseRpc(body: string): Record<string, unknown> {
   const t = body.trim()
   if (t.startsWith('{')) return JSON.parse(t)
   // SSE: take the last data: line that parses.

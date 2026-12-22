@@ -19,6 +19,17 @@ export type CapabilityEntry = {
   beads?: string[]
   /** Parameters this op accepts beyond the basics; registered here so the manifest names every input. */
   params?: { name: string; type: string; description: string }[]
+  /**
+   * The MCP endpoint that serves this op when it is not /mcp (absent = /mcp).
+   * Such an op is never in /mcp's tools/list, so a /mcp client's refresh does
+   * not bring it.
+   */
+  endpoint?: string
+}
+
+/** True when the op is served on the main /mcp endpoint. */
+export function onMainEndpoint(c: CapabilityEntry): boolean {
+  return c.endpoint == null || c.endpoint === '/mcp'
 }
 
 export type CapabilityManifest = {

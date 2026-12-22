@@ -189,14 +189,20 @@ export function formatSearch(
   if (!rows.length) {
     lines.push(`No beads matched — widen the query or drop filters.`, ``)
   }
-  for (const r of rows) {
-    lines.push(
-      `- ${r.id} [${r.store}] — ${r.title}${r.status ? ` [${r.status}]` : ''}${r.labels.length ? ` (${r.labels.slice(0, 4).join(', ')})` : ''}${r.updatedAt ? ` — ${renderStamp(r.updatedAt, now, 'touch')}` : ' — touch time unknown'}`,
-    )
-  }
+  for (const r of rows) lines.push(formatSearchRow(r, now))
   if (unknownStores.length) lines.push(``, `Skipped unknown stores: ${unknownStores.join(', ')}`)
   for (const e of errors) lines.push(``, `error [${e.store}]: ${e.error}`)
   return lines.join('\n')
+}
+
+// One search result line. search_everywhere prints its Infinitary rows with
+// this same line; 'source' is for rows whose time is the record's own change
+// time rather than a store touch, and whose answer may carry no time at all.
+export function formatSearchRow(r: RetrievalRow, now: number = Date.now(), basis: 'touch' | 'source' = 'touch'): string {
+  const when = r.updatedAt
+    ? ` — ${renderStamp(r.updatedAt, now, basis)}`
+    : basis === 'touch' ? ' — touch time unknown' : ' — no time given'
+  return `- ${r.id} [${r.store}] — ${r.title}${r.status ? ` [${r.status}]` : ''}${r.labels.length ? ` (${r.labels.slice(0, 4).join(', ')})` : ''}${when}`
 }
 
 // ---- 2. federated recent-activity ----

@@ -38,7 +38,7 @@ import { editBead } from '../lib/edit'
 import { PRIORITY_INPUT_HELP, parsePriority, priorityLabelError } from '../lib/priority'
 import { formatWhoami, loadProfile, readWhoamiNotes, serverVersion, updateProfile } from '../lib/whoami'
 import { appendPersonality, editPersonalitySection, ensurePersonality, loadPersonality, savePersonality, PERSONALITY_MAX_CHARS } from '../lib/personality'
-import { backendCommit, BRIDGE_OP_NAMES, captureToolSurface, capabilitiesSince, capabilityStatus, formatBridgeInfo, isSemver, liveToolSurface, loadManifest, schemaHash, setLiveToolSurface, startSessionDescription, whoamiDescription } from '../lib/capabilities'
+import { backendCommit, BRIDGE_OP_NAMES, captureToolSurface, capabilitiesSince, capabilityStatus, formatBridgeInfo, isSemver, liveToolSurface, loadManifest, onMainEndpoint, schemaHash, setLiveToolSurface, startSessionDescription, whoamiDescription } from '../lib/capabilities'
 import { formatCapabilitiesSummary } from '../lib/start-session'
 import { findWildcard, formatWildcardDescribe, formatWildcardInvoke, formatWildcardList, formatWildcardSearch, formatWildcardUnknownDescribe, invokeWildcard, searchWildcards } from '../lib/wildcard'
 import { checkSurface, extractRecordedTriple, formatSurfaceCheck, latestFeedbackFilename, readFeedbackRecord } from '../lib/surface-compare'
@@ -869,6 +869,7 @@ const registerBridgeTools = (rawServer: McpServer): void => {
       return ok([
         `# capability_status — ${e.id}`, ``,
         `${e.title} (op: ${e.op}) — ${state} (backend v${r.liveInBackend})`,
+        ...(onMainEndpoint(e) ? [] : [`served on ${e.endpoint}, not on this endpoint`]),
         ...(e.beads?.length ? [`originating beads: ${e.beads.join(', ')}`] : []),
       ].join('\n'))
     },
@@ -889,7 +890,7 @@ const registerBridgeTools = (rawServer: McpServer): void => {
       if (!rows.length) return ok(`# capabilities_since ${clean}\n\nNothing newer — your schema matches the backend.`)
       return ok([
         `# capabilities_since ${clean} — ${rows.length} newer`, ``,
-        ...rows.map((e) => `- ${e.id} (${e.title}, op: ${e.op}) — since ${e.changed ?? e.introduced}`),
+        ...rows.map((e) => `- ${e.id} (${e.title}, op: ${e.op}) — since ${e.changed ?? e.introduced}${onMainEndpoint(e) ? '' : ` — served on ${e.endpoint}, not on this endpoint`}`),
       ].join('\n'))
     },
   )
@@ -1818,15 +1819,22 @@ const scopedAuthedHandler = withFollowonScope(
 // A rejected loopback bearer is logged with a searchable marker — the
 // gateway has no refresh logic, so a future mismatch must fail loudly in
 // the bridge log, never as a mystery 401 (see docs/jungle-gateway.md).
+/**
+ * Logs the searchable marker for a bearer the gateway sent on a direct
+ * loopback socket that the gate refused. Shared by /mcp and /search/mcp, the
+ * two endpoints the gateway calls with the service key.
+ */
+export function logLoopbackBearerMismatch(req: Request, status: number, path: string, fix: string): void {
+  if (status !== 401 || !String(req.headers?.authorization ?? '').startsWith('Bearer ')) return
+  if (!LOOPBACK.test(socketPeer(req)) || hasForwardMarkers(req)) return
+  console.log(`${new Date().toISOString()} jungle-bearer-mismatch 401 POST ${path} — loopback bearer rejected (service-key mismatch or expired OAuth token); ${fix}`)
+}
+
 mcpRouter.all('/mcp', async (req: Request, res: Response) => {
   const service = isLoopbackServiceCall(req)
   try {
     const out = await (service ? scopedBareHandler : scopedAuthedHandler)(toFetchRequest(req))
-    if (!service && out.status === 401 && String(req.headers?.authorization ?? '').startsWith('Bearer ')) {
-      if (LOOPBACK.test(socketPeer(req)) && !hasForwardMarkers(req)) {
-        console.log(`${new Date().toISOString()} jungle-bearer-mismatch 401 POST /mcp — loopback bearer rejected (service-key mismatch or expired OAuth token); re-register the gateway bearer, see docs/jungle-gateway.md`)
-      }
-    }
+    if (!service) logLoopbackBearerMismatch(req, out.status, '/mcp', 're-register the gateway bearer, see docs/jungle-gateway.md')
     await sendFetchResponse(res, out)
   } catch {
     res.status(500).json({ error: 'handler failed' })

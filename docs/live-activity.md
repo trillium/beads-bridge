@@ -12,7 +12,8 @@ content (right — auto-follows the newest result, bead refs as tabs).
   caller, session id, coarse client class, duration, argument NAMES only
   (values never recorded), validated bead refs, bounded result summary.
 - `withActivity` wraps the MCP handlers INSIDE the follow-on scope
-  (`src/routes/mcp.ts`), so `tool`/`caller` are the canonical scoped
+  (`src/routes/mcp.ts`, and `src/routes/search.ts` for `/search/mcp`'s
+  `search_everywhere`), so `tool`/`caller` are the canonical scoped
   values from the task-ksmy1 mechanism — no parallel identity model.
 - `src/routes/activity.ts` (`liveRouter`, mount order -14) serves:
   `GET /live` (page), `GET /live/config`, `GET /live/recent?limit=`,

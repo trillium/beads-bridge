@@ -31,6 +31,7 @@ import {
   infinitaryResource,
   m2mini0Resource,
   duetResource,
+  searchResource,
   grantApproval,
   grokResource,
   jungleResource,
@@ -111,6 +112,9 @@ mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/m2mini0/mcp', m2m
 // Claude Duet front-door audience (resource https://host/duet/mcp).
 const duetProtectedHandler = protectedResourceHandler({ authServerUrls: [ISSUER], resourceUrl: duetResource(BASE) })
 mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/duet/mcp', duetProtectedHandler)
+// search_everywhere endpoint audience (resource https://host/search/mcp).
+const searchProtectedHandler = protectedResourceHandler({ authServerUrls: [ISSUER], resourceUrl: searchResource(BASE) })
+mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/search/mcp', searchProtectedHandler)
 
 const authorizationHandler = (_req: Request, res: Response) => {
   res.json(buildAuthorizationServerMetadata(ISSUER))
@@ -139,6 +143,8 @@ oauthRouter.get('/.well-known/oauth-authorization-server/dozer/mcp', authorizati
 oauthRouter.get('/.well-known/oauth-authorization-server/m2mini0/mcp', authorizationHandler)
 // Claude Duet front-door audience (resource https://host/duet/mcp).
 oauthRouter.get('/.well-known/oauth-authorization-server/duet/mcp', authorizationHandler)
+// search_everywhere endpoint audience (resource https://host/search/mcp).
+oauthRouter.get('/.well-known/oauth-authorization-server/search/mcp', authorizationHandler)
 
 // ── Dynamic client registration (RFC 7591, public clients) ──────────────────
 

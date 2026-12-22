@@ -28,6 +28,7 @@ import {
   infinitaryResource,
   m2mini0Resource,
   duetResource,
+  searchResource,
   grokResource,
   jungleResource,
   mcpResource,
@@ -43,6 +44,7 @@ import { INFINITARY_UPSTREAM, infinitaryRouter, verifyInfinitaryToken } from './
 import { M2MINI0_UPSTREAM, m2mini0Router, verifyM2mini0Token } from './m2mini0'
 import { DUET_UPSTREAM, duetRouter, verifyDuetToken } from './duet'
 import { GROK_UPSTREAM, grokRouter, verifyGrokToken } from './grok'
+import { verifySearchToken } from './search'
 import { oauthRouter } from './oauth'
 
 const root = join(__dirname, '..', '..')
@@ -164,12 +166,22 @@ const AUDIENCES: { name: string; resource: (base: string) => string }[] = [
   { name: 'dozer', resource: dozerResource },
   { name: 'm2mini0', resource: m2mini0Resource },
   { name: 'duet', resource: duetResource },
+  // Not a door: the bridge's own /search/mcp endpoint (src/routes/search.ts).
+  { name: 'search', resource: searchResource },
 ]
 
 // ── Audience isolation (the boundary that must never widen) ────────────────
 
+// /search/mcp is not a door (it serves the bridge's own search_everywhere,
+// not a gateway group), but its OAuth gate is the same exact-audience check,
+// so it takes the same matrix.
+const GATES: Pick<Door, 'name' | 'path' | 'verify' | 'resource'>[] = [
+  ...DOORS,
+  { name: 'search', path: '/search/mcp', verify: verifySearchToken, resource: searchResource },
+]
+
 describe('scoped door gates accept exactly one audience', () => {
-  for (const door of DOORS) {
+  for (const door of GATES) {
     it(`${door.name}: accepts its own audience`, () => {
       const pair = mintTokenPair(`${door.name}-scoped`, ['mcp'], door.resource(BASE))
       const auth = door.verify(pair.accessToken)
@@ -236,7 +248,7 @@ describe('scoped door wiring (source contract)', () => {
     const lib = readFileSync(join(root, 'src/lib/oauth.ts'), 'utf8')
     const fn = /export function audienceResources\(base: string\): string\[\] \{([\s\S]*?)\n\}/.exec(lib)
     assert.ok(fn, 'audienceResources must exist')
-    for (const path of ['/mcp', '/jungle/mcp', '/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp', '/claude/mcp', '/m2mini0/mcp', '/duet/mcp']) {
+    for (const path of ['/mcp', '/jungle/mcp', '/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp', '/claude/mcp', '/m2mini0/mcp', '/duet/mcp', '/search/mcp']) {
       assert.ok(fn[1].includes(`\${bare}${path}`), `audienceResources must carry ${path}`)
     }
     assert.ok(
