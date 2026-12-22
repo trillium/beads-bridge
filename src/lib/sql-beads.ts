@@ -618,9 +618,6 @@ export function rankSearch<T extends { id: string; title: string; description?: 
   return scored.map((x) => x.r)
 }
 
-/** Max matches per store+table pulled for relevance ranking before deferring to bd. */
-export const RANK_CAP = 1500
-
 export interface SearchSweepOpts {
   limit: number
   status?: string
@@ -647,23 +644,16 @@ export async function sqlSearchSweep(stores: string[], query: string, o: SearchS
   if (status && status !== 'all') filter.status = status
   else if (status !== 'all') filter.excludeStatus = ['closed']
   const rank = !looksLikeIssueId(query)
+  // bd ranks every match before it limits (cmd/bd/search.go fetches with
+  // Limit=0 when it ranks), so a ranked search pulls each store's whole match
+  // set: any cap would drop rows bd can rank into its top N.
   const raw = await sweepRaw(stores, {
     filter,
     sort: '',
-    sqlLimit: rank ? RANK_CAP + 1 : o.limit,
+    sqlLimit: rank ? 0 : o.limit,
     withDescription: rank,
     wisps: true,
   })
-  if (rank) {
-    // bd ranks the FULL match set before limiting; if a store has more matches
-    // than we are willing to pull, the exact ranking is not reproducible here.
-    const seen = new Map<string, number>()
-    for (const r of raw) {
-      const k = `${r._store}:${r._wisp}`
-      seen.set(k, (seen.get(k) ?? 0) + 1)
-    }
-    for (const n of seen.values()) if (n > RANK_CAP) throw new SqlUnsupported(`more than ${RANK_CAP} matches in one store (ranking needs the full set)`)
-  }
   const per = group(raw)
   const finalByStore = new Map<string, RawRow[]>()
   const all: RawRow[] = []

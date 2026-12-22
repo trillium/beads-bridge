@@ -53,8 +53,10 @@ timeout, SQL the port declines (`SqlUnsupported`) — logs
 `sqlStats.fallbacks`, and runs the old path. The bd path is the behavioural
 source of truth, so SQL can change a tool's speed, never its answer. Declined
 on purpose (-> bd): custom statuses/`types.infra` configured, `--status` outside
-the built-in set, `since` in anything but RFC3339 UTC, a search matching more
-than 1500 rows in one store (relevance ranking needs them all).
+the built-in set, `since` in anything but RFC3339 UTC. A ranked search pulls
+every match in each store, however many: bd ranks the whole match set before
+it applies `--limit` (`cmd/bd/search.go` fetches with `Limit=0`), so a cap
+would drop rows bd can rank into its top N.
 
 `walkGraph` swallows per-node `fetch` errors by design, so the SQL snapshot
 loads each BFS level in its `prefetch` hook, whose errors propagate and trigger
@@ -149,7 +151,7 @@ and one SQL statement gives every comment count so zero-comment beads skip
 ```sh
 ops/sql-parity/run.sh bench.ts bundle                     # beads_bundle N=10, N=40
 ops/sql-parity/run.sh bench.ts retrieval                  # search/activity/claimed, default sweep
-ops/sql-parity/run.sh bench.ts search ['q'…]              # all-store search: several words, id-like, wildcard token
+ops/sql-parity/run.sh bench.ts search ['q'…]              # all-store search; exit 1 on a difference or a fallback
 RUNS=2 ops/sql-parity/run.sh bench.ts snapshot project-nuj9 status-1l1
 ops/sql-parity/run.sh bench.ts connections brain-se7t task-1rk93
 ops/sql-parity/run.sh list.ts                             # runListQuery vs bd, 69 filter shapes
@@ -175,6 +177,22 @@ one) and answered through bd. Output was byte-identical to bd in every run.
 | `beads-bridge` (id-like) | 7064 ms | 6615 ms | 340 ms |
 | `brain_unified` (wildcard token) | 5097 ms | 8521 ms | 610 ms |
 | `Résumé` | 5068 ms | 8963 ms | 369 ms |
+
+Queries matching more than 1500 open beads in one store, the largest store's
+count taken with the sweep's own predicate. Before is the sweep with a
+1500-row cap per store, which declined these and answered through bd; after
+pulls every match. Median of 3, output byte-identical to bd in every run.
+
+| Query | Largest store | bd | SQL before | SQL after |
+|---|---|---|---|---|
+| `store guard` | brain, 1613 | 10008 ms | 8884 ms, fell back | 888 ms |
+| `agent work` | task, 2644 | 8504 ms | 8809 ms, fell back | 1030 ms |
+| `task` | task, 5583 | 8533 ms | declined, not timed | 977 ms |
+| `the` | task, 3459 | 7763 ms | declined, not timed | 612 ms |
+| `test` | brain, 1594 | 7598 ms | declined, not timed | 557 ms |
+
+A one-letter query (`e`, every open bead: 16047 rows, 10.8 MB of text from
+brain) answers by SQL in 0.8 to 1.1 s.
 
 Earlier measurements, from the first SQL port:
 
