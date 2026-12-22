@@ -31,7 +31,7 @@ export interface FollowonContext {
   /** MCP op name, or 'unknown' when the request envelope was unparseable. */
   tool: string
   outcome: FollowonOutcome
-  /** Heartbeat cursor key: OAuth clientId | loopback-local | anonymous. */
+  /** Heartbeat cursor key: loopback-local | anonymous. */
   caller: string
   /** Composition start, ms epoch (the cursor advance for acknowledging reads). */
   at: number

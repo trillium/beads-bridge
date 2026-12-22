@@ -221,8 +221,8 @@ panels, updated in place — never appended as another card, never pushed
 out by activity.
 
 - **What "status" means.** WHEN the bridge last served a heartbeat
-  projection (composition time), to WHOM (caller key only — OAuth
-  clientId | `loopback-local` | `anonymous`, never a token), through
+  projection (composition time), to WHOM (caller key only —
+  `loopback-local` | `anonymous`, never a token), through
   WHICH path (`footer`: the automatic peek on a footered response, or
   `heartbeat`: an explicit `heartbeat` tool read), and the block TEXT
   itself. `relay_status` reads advance the same cursor but return the

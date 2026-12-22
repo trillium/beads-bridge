@@ -30,12 +30,13 @@ block) use it.
 
 ## Cursor rule (acknowledge-on-read, task-36na1)
 
-- Key: OAuth `clientId` when the call bears an OAuth token,
-  `loopback-local` for loopback service-bearer calls, `anonymous` else.
-  Every caller arriving via the MCPJungle gateway shares the single
-  `loopback-local` key (the gateway fans in with one bearer) — distinct
-  humans behind the gateway are NOT isolated from each other. Fixing that
-  needs gateway-forwarded client identity, which the bridge never receives.
+- Key: `loopback-local` for loopback service-bearer calls, `anonymous`
+  else. Since 2.0.0 `/mcp` admits only the MCPJungle gateway's service
+  bearer, so every caller shares the single `loopback-local` key (the
+  gateway fans in with one bearer) — distinct humans behind the gateway are
+  NOT isolated from each other. Fixing that needs gateway-forwarded client
+  identity, which the bridge never receives. (Until 2.0.0 a bridge OAuth
+  token keyed its own cursor by OAuth `clientId`.)
 - Delta: tracker items with `lastTouchedAt` strictly after the caller's
   cursor. First-ever query (no cursor) returns the current projection as
   mode `baseline`; later queries are mode `delta`.
@@ -51,7 +52,7 @@ block) use it.
 - The cursor advances to composition start on every acknowledging read
   (at-least-once: a concurrently touched item may repeat next time, never
   silently skipped).
-- Concurrent callers hold independent cursors (per OAuth clientId).
+- Concurrent callers hold independent cursors (per caller key).
 
 ## Coverage boundary
 

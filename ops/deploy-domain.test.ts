@@ -156,8 +156,6 @@ echo "curl old=$alive $url" >> "${events}"
 [ "$fmt" = 1 ] || exit 0
 case "$url" in
   *"${opts.failPath ?? '/never'}"*) echo 500; exit 0 ;;
-  *127.0.0.1:3738/oauth*) echo 000; exit 0 ;;
-  *oauth/approve*) echo 404; exit 0 ;;
 esac
 echo 200
 `)
@@ -204,8 +202,6 @@ describe('ops/deploy.sh full run', () => {
     const out = r.stdout.toString()
     expect(out).toContain('==> live route check')
     expect(r.stderr.toString()).toContain('live route check failed; stopping')
-    expect(out).not.toContain('==> oauth approval boundary')
     expect(out).not.toContain('==> gateway catalog')
-    expect(log).not.toContain('oauth/approve')
   }, { timeout: 30000 })
 })

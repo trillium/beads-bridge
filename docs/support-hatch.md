@@ -14,7 +14,7 @@ SUPPORT_HATCH_PORT=31339 bun src/support-hatch/server.ts
 
 The MCP endpoint is `http://<hatch-host>:31339/mcp`; `/health` is a non-sensitive process check. Supply `Authorization: Bearer <SUPPORT_HATCH_TOKEN>` to MCP requests. The token must be at least 24 characters. Keep the service on a trusted/private network or behind an independently managed TLS/authenticated ingress; do not expose the endpoint without protecting the token. Storage defaults to `~/.local/share/beads-bridge/support-hatch`, uses mode `0700` for the directory and `0600` for files, and should be backed up/retained according to support policy.
 
-Configure the MCP client against this endpoint as a separate server/tool surface. Since it is a separate process, stopping beads-bridge does not stop the hatch. The hatch deliberately has no route through bridge health, Beads CLI, any Beads store, bridge OAuth state, or bridge service key.
+Configure the MCP client against this endpoint as a separate server/tool surface. Since it is a separate process, stopping beads-bridge does not stop the hatch. The hatch deliberately has no route through bridge health, Beads CLI, any Beads store, or bridge service key.
 
 ## Tools and receipt
 

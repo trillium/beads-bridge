@@ -6,11 +6,11 @@
 // (RelayStatusTracker) — never a parallel state model, never the stores.
 //
 // CURSOR RULE (also stated in docs/heartbeat.md):
-// - Key: OAuth clientId when the call bears an OAuth token,
-//   'loopback-local' for loopback service-bearer calls, 'anonymous' else.
-//   NOTE: every caller arriving via the MCPJungle gateway shares the
-//   single 'loopback-local' key (the gateway fans in with one bearer) —
-//   distinct humans behind the gateway are NOT isolated from each other.
+// - Key: 'loopback-local' for loopback service-bearer calls, 'anonymous'
+//   else. /mcp admits only the MCPJungle gateway's service bearer, so
+//   every caller shares the single 'loopback-local' key (the gateway fans
+//   in with one bearer) — distinct humans behind the gateway are NOT
+//   isolated from each other.
 // - Delta: tracker items with lastTouchedAt strictly after the caller's
 //   cursor. First-ever query (no cursor) returns the current projection
 //   bounded, labeled mode 'baseline'; empty projection -> 'Feeds current.'

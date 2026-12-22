@@ -14,15 +14,12 @@ The chatgpt, grok and gemini gateway groups include the `beads-bridge` server
 endpoint is its own server, `search`, and only the `claude` and `duet` groups
 name it; clients see it as `search__search_everywhere`.
 
-`/search/mcp` has the same two gates as `/mcp`:
-
-- the loopback service key (`toolKey`) on a direct-loopback socket with no
-  forwarding headers (`isLoopbackServiceCall`), which is how the gateway calls
-  it;
-- otherwise an OAuth token minted for its own audience, `<BASE>/search/mcp`
-  (`searchResource`). A token for `/mcp` or any door never opens it, and a
-  search token never opens `/mcp`. Anonymous callers get the RFC 9728
-  challenge naming `/.well-known/oauth-protected-resource/search/mcp`.
+`/search/mcp` has the same gate as `/mcp`: only the loopback service key
+(`toolKey`) on a direct-loopback socket with no forwarding headers
+(`isLoopbackServiceCall`), which is how the gateway calls it. Every other
+caller gets a JSON-RPC 401 (code -32001) and no tools; connectors sign in at
+the Pomerium doors instead (docs/pomerium-door.md). Until 2.0.0 the endpoint
+also took an OAuth token minted for its own audience.
 
 A bearer refused on a direct loopback socket (the gateway holding a rotated
 key) logs `jungle-bearer-mismatch 401 POST /search/mcp`, as `/mcp` does. Each

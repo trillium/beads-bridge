@@ -20,8 +20,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
-import { BASE } from '../config'
-import { mcpResource, mintTokenPair } from '../lib/oauth'
+import { toolKey } from '../config'
 import { mcpRouter } from './mcp'
 
 const JUNGLE_BASE = process.env.JUNGLE_URL ?? 'http://127.0.0.1:8338'
@@ -32,7 +31,6 @@ const SCOPED_GROUPS = ['chatgpt', 'grok', 'gemini'] as const
 const groupEndpoint = (name: string): string => `${JUNGLE_BASE}/v0/groups/${name}/mcp`
 
 beforeEach(() => {
-  process.env.OAUTH_STORE_PATH = join(mkdtempSync(join(tmpdir(), 'parity-test-')), 'store.json')
   process.env.MCP_TELEMETRY_DIR = mkdtempSync(join(tmpdir(), 'parity-tel-'))
 })
 
@@ -136,8 +134,7 @@ const strip = (names: string[], prefix: string): string[] =>
 
 describe('live bridge↔jungle parity (needs JUNGLE_LIVE=1 + loopback gateway)', () => {
 async function bridgeDirectTools(): Promise<string[]> {
-  const pair = mintTokenPair('parity-probe', ['mcp'], mcpResource(BASE))
-  const auth = { authorization: `Bearer ${pair.accessToken}` }
+  const auth = { authorization: `Bearer ${toolKey}` }
   let names: string[] = []
   await withBridgeDirect(async (base) => {
     const init = await postMcp(`${base}/mcp`, INIT, undefined, auth)

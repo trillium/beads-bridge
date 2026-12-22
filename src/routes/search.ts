@@ -7,23 +7,18 @@
 // see ops/jungle-register-search.sh), this endpoint joins only the groups that
 // list it — claude and duet.
 //
-// Gates, the same two kinds as /mcp, each exact:
-// - The loopback service key (`toolKey`) on a true direct-loopback socket,
-//   through the same `isLoopbackServiceCall` rule /mcp uses — this is how the
-//   gateway calls it. Forwarded requests never pass that rule.
-// - Otherwise OAuth with this endpoint's own audience (`searchResource`): a
-//   token minted for /mcp or for any front door never opens it. Anonymous
-//   callers get the RFC 9728 challenge naming this endpoint's metadata.
+// Gate, the same as /mcp: only the loopback service key (`toolKey`) on a true
+// direct-loopback socket, through the same `isLoopbackServiceCall` rule — this
+// is how the gateway calls it. Forwarded requests never pass that rule, and
+// everyone else gets a JSON-RPC 401. Connectors reach it through Pomerium's
+// claude and duet doors and the gateway (docs/pomerium-door.md).
 //
 // Answers are bare: no heartbeat or relay footer, which belong to /mcp.
 import { Router } from 'express'
 import type { Request, Response } from 'express'
-import { createMcpHandler, withMcpAuth } from 'mcp-handler'
+import { createMcpHandler } from 'mcp-handler'
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import { BASE } from '../config'
-import { lookupAccess, searchResource } from '../lib/oauth'
-import { withCredentialDiagnosis } from '../lib/auth-diagnosis'
 import { withCompatRequest } from '../lib/mcp-compat'
 import { withTelemetry } from '../lib/mcp-telemetry'
 import { sendFetchResponse, toFetchRequest } from '../lib/express-fetch'
@@ -41,8 +36,8 @@ import {
 } from '../lib/search-everywhere'
 import { withActivity } from '../lib/activity'
 import { withFollowonScope } from '../lib/followons'
-import { HEARTBEAT_CALLER_ANONYMOUS, HEARTBEAT_CALLER_LOOPBACK } from '../lib/heartbeat'
-import { isLoopbackServiceCall, logLoopbackBearerMismatch } from './mcp'
+import { HEARTBEAT_CALLER_LOOPBACK } from '../lib/heartbeat'
+import { isLoopbackServiceCall, logLoopbackBearerMismatch, unauthorizedBody } from './mcp'
 
 export const mountOrder = -12
 export const SEARCH_PATH = '/search/mcp'
@@ -81,45 +76,21 @@ const searchHandler = createMcpHandler(registerSearchTools, {
   capabilities: { tools: { listChanged: false } },
 })
 
-/** Exact-audience OAuth check for /search/mcp; exported for the gate tests. */
-export function verifySearchToken(bearerToken?: string): { token: string; clientId: string; scopes: string[] } | undefined {
-  if (!bearerToken) return undefined
-  const rec = lookupAccess(bearerToken)
-  if (!rec || rec.resource !== searchResource(BASE)) return undefined
-  return { token: rec.token, clientId: rec.clientId, scopes: rec.scope }
-}
-
-const authedSearchHandler = withCredentialDiagnosis(withMcpAuth(
-  searchHandler,
-  (_req, bearerToken) => verifySearchToken(bearerToken),
-  {
-    required: true,
-    resourceMetadataPath: '/.well-known/oauth-protected-resource/search/mcp',
-    // Origin only: withMcpAuth appends resourceMetadataPath to the origin.
-    resourceUrl: BASE,
-  },
-))
-
 // withActivity puts each call on /live as /mcp's calls are. The follow-on
 // scope only names the caller for it: this endpoint's tool reads no scope and
 // its answers carry no footer.
-const bareChain = withFollowonScope(
+const chain = withFollowonScope(
   withActivity(withTelemetry((fetchReq) => withCompatRequest(fetchReq).then((r) => searchHandler(r)))),
   () => HEARTBEAT_CALLER_LOOPBACK,
 )
-const authedChain = withFollowonScope(
-  withActivity(withTelemetry((fetchReq) => withCompatRequest(fetchReq).then((r) => authedSearchHandler(r)))),
-  (bearer) => (bearer ? (lookupAccess(bearer)?.clientId ?? HEARTBEAT_CALLER_ANONYMOUS) : HEARTBEAT_CALLER_ANONYMOUS),
-)
 
-// The loopback branch lives here, as on /mcp, because withMcpAuth sees only
-// the Fetch request and so cannot check the socket peer.
 searchRouter.all(SEARCH_PATH, async (req: Request, res: Response) => {
-  const service = isLoopbackServiceCall(req)
+  if (!isLoopbackServiceCall(req)) {
+    logLoopbackBearerMismatch(req, SEARCH_PATH, 're-register the gateway bearer (ops/jungle-register-bearer.sh re-registers search too), see docs/search-everywhere.md')
+    return void res.status(401).json(unauthorizedBody(SEARCH_PATH))
+  }
   try {
-    const out = await (service ? bareChain : authedChain)(toFetchRequest(req))
-    if (!service) logLoopbackBearerMismatch(req, out.status, SEARCH_PATH, 're-register the gateway bearer (ops/jungle-register-bearer.sh re-registers search too), see docs/search-everywhere.md')
-    await sendFetchResponse(res, out)
+    await sendFetchResponse(res, await chain(toFetchRequest(req)))
   } catch {
     res.status(500).json({ error: 'search handler failed' })
   }

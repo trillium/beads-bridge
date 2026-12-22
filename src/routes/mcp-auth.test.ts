@@ -1,17 +1,15 @@
 // /mcp loopback-service-bearer regression tests (task-y1i3e).
 //
-// The MCPJungle gateway calls /mcp from 127.0.0.1 with a static bearer.
-// A static OAuth access token (24h TTL) silently 401s days later — the
-// 2026-09-18 outage — so the bridge also accepts its own never-expiring
-// service key on true direct-loopback sockets only. These tests pin:
-//   - OAuth /mcp-audience tokens still work; jungle/chatgpt-audience tokens
-//     don't cross-accept; garbage/anonymous still get the RFC 9728 challenge.
+// The MCPJungle gateway calls /mcp from 127.0.0.1 with the bridge's
+// never-expiring service key, and since connector sign-in moved to
+// Pomerium (docs/pomerium-door.md) that is the only caller /mcp admits.
+// These tests pin:
 //   - The service key works on direct loopback and is rejected the moment
-//     the request looks Funnel-forwarded (forwarding headers present).
+//     the request looks proxy-forwarded (forwarding headers present).
+//   - Anyone else gets a 401 and never the tools.
 // Unit tests: FUNNEL_BASE=https://example.test bun test src/routes/mcp-auth.test.ts
-// (Importing the route pulls toolKey/BASE from config, so FUNNEL_BASE must
-// be set. OAuth + telemetry state are isolated per test via temp dirs —
-/// the live bridge store is never touched.)
+// (Importing the route pulls toolKey from config, so FUNNEL_BASE must be
+// set. Telemetry is isolated per test via a temp dir.)
 import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
@@ -19,12 +17,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
 import type { Request } from 'express'
-import { BASE, toolKey } from '../config'
-import { chatgptResource, geminiResource, grokResource, jungleResource, mcpResource, mintTokenPair } from '../lib/oauth'
+import { toolKey } from '../config'
 import { isLoopbackServiceCall, mcpRouter } from './mcp'
 
 beforeEach(() => {
-  process.env.OAUTH_STORE_PATH = join(mkdtempSync(join(tmpdir(), 'mcp-auth-test-')), 'store.json')
   process.env.MCP_TELEMETRY_DIR = mkdtempSync(join(tmpdir(), 'mcp-auth-tel-'))
 })
 
@@ -89,13 +85,6 @@ describe('isLoopbackServiceCall', () => {
     assert.equal(isLoopbackServiceCall(fakeReq({ headers: {} })), false)
     assert.equal(
       isLoopbackServiceCall(fakeReq({ headers: { authorization: `Basic ${toolKey}` } })),
-      false,
-    )
-  })
-  it('rejects OAuth tokens — they stay on the OAuth gate, not this path', () => {
-    const pair = mintTokenPair('oauth-probe', ['mcp'], mcpResource(BASE))
-    assert.equal(
-      isLoopbackServiceCall(fakeReq({ headers: { authorization: `Bearer ${pair.accessToken}` } })),
       false,
     )
   })
@@ -182,22 +171,13 @@ async function toolText(base: string, token: string, name: string): Promise<stri
   return content[0].text
 }
 
-describe('/mcp over HTTP (dual-gate contract)', () => {
-  it('OAuth /mcp-audience token lists unprefixed tools (existing path intact)', { timeout: 30000 }, async () => {
-    const pair = mintTokenPair('chatgpt-direct', ['mcp'], mcpResource(BASE))
-    await withApp(async (base) => {
-      const { names } = await toolNames(base, pair.accessToken)
-      assert.ok(names.length > 0)
-      assert.ok(names.includes('query_store'))
-      assert.ok(names.every((n) => !n.includes('__')), 'bridge-direct tools carry no server prefix')
-    })
-  })
-
-  it('service key on direct loopback lists the same tools (gateway path)', { timeout: 30000 }, async () => {
+describe('/mcp over HTTP (service-key gate)', () => {
+  it('service key on direct loopback lists the unprefixed tools (gateway path)', { timeout: 30000 }, async () => {
     await withApp(async (base) => {
       const { names } = await toolNames(base, toolKey)
       assert.ok(names.includes('query_store'))
       assert.ok(names.includes('whoami'))
+      assert.ok(names.every((n) => !n.includes('__')), 'bridge-direct tools carry no server prefix')
     })
   })
 
@@ -224,45 +204,14 @@ describe('/mcp over HTTP (dual-gate contract)', () => {
     })
   })
 
-  it('jungle-audience token does not cross-accept on /mcp', { timeout: 30000 }, async () => {
-    const pair = mintTokenPair('chatgpt-jungle', ['mcp'], jungleResource(BASE))
-    await withApp(async (base) => {
-      const denied = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, pair.accessToken)
-      assert.equal(denied.status, 401)
-    })
-  })
-
-  it('chatgpt-audience token does not cross-accept on /mcp', { timeout: 30000 }, async () => {
-    const pair = mintTokenPair('chatgpt-scoped', ['mcp'], chatgptResource(BASE))
-    await withApp(async (base) => {
-      const denied = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, pair.accessToken)
-      assert.equal(denied.status, 401)
-    })
-  })
-
-  it('grok-audience token does not cross-accept on /mcp', { timeout: 30000 }, async () => {
-    const pair = mintTokenPair('grok-scoped', ['mcp'], grokResource(BASE))
-    await withApp(async (base) => {
-      const denied = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, pair.accessToken)
-      assert.equal(denied.status, 401)
-    })
-  })
-
-  it('gemini-audience token does not cross-accept on /mcp', { timeout: 30000 }, async () => {
-    const pair = mintTokenPair('gemini-scoped', ['mcp'], geminiResource(BASE))
-    await withApp(async (base) => {
-      const denied = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, pair.accessToken)
-      assert.equal(denied.status, 401)
-    })
-  })
-
-  it('anonymous and garbage callers get the RFC 9728 challenge, never tools', { timeout: 30000 }, async () => {
+  it('anonymous and garbage callers get 401, never tools', { timeout: 30000 }, async () => {
     await withApp(async (base) => {
       const anon = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
       assert.equal(anon.status, 401)
-      assert.match(anon.headers.get('www-authenticate') ?? '', /oauth-protected-resource\/mcp/)
+      assert.equal(anon.json?.result, undefined)
       const garbage = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, 'bb_at_nope')
       assert.equal(garbage.status, 401)
+      assert.equal(garbage.json?.result, undefined)
     })
   })
 })
