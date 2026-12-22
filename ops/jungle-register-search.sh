@@ -19,6 +19,12 @@
 # verifies over the groups' own MCP endpoints that claude and duet list
 # search__search_everywhere and that chatgpt, grok and gemini do not.
 #
+# The duet group's servers are also kept in a file on the gateway host
+# (DUET_GROUP_FILE, docs/jungle-gateway.md "Claude Duet doorway"), which the
+# next `mcpjungle update group -c` applies whole; the script adds `search`
+# there too, so that update does not drop it. A group whose servers after the
+# update are not all the ones it held before is an error.
+#
 # SAFE TO RE-RUN any time: registering is idempotent and a group that already
 # names `search` is left as it is.
 set -euo pipefail
@@ -28,6 +34,7 @@ REGISTRY="${JUNGLE_REGISTRY:-http://127.0.0.1:8338}"
 SEARCH_URL="${BRIDGE_SEARCH_URL:-http://127.0.0.1:3737/search/mcp}"
 TOOLKEY_PATH="${TOOLKEY_PATH:-$HOME/.config/beads-bridge/beads-bridge-toolkey}"
 [[ -f "$TOOLKEY_PATH" ]] || TOOLKEY_PATH="$HOME/.config/pai/beads-bridge-toolkey"
+DUET_GROUP_FILE="${DUET_GROUP_FILE:-$HOME/.local/share/mcpjungle/duet/group-duet.json}"
 SERVER=search
 TARGET_GROUPS=(claude duet)
 OTHER_GROUPS=(chatgpt grok gemini)
@@ -91,12 +98,48 @@ EOF
   case "$rc" in
     0)
       mcpjungle update group -c "$WORK/$group.new.json" --registry "$REGISTRY"
-      echo "$group: added $SERVER"
+      curl -sf -m 10 "$REGISTRY/api/v0/tool-groups/$group" > "$WORK/$group.after.json" \
+        || { echo "error: could not read the $group group back after the update" >&2; exit 1; }
+      python3 - "$WORK/$group.json" "$WORK/$group.after.json" <<'EOF' \
+        || { echo "error: the $group group lost servers in the update; restore it from $WORK/$group.json" >&2; trap - EXIT; exit 1; }
+import json, sys
+before = set(json.load(open(sys.argv[1])).get("included_servers") or [])
+after = set(json.load(open(sys.argv[2])).get("included_servers") or [])
+lost = sorted(before - after)
+if lost:
+    print("lost: " + ", ".join(lost), file=sys.stderr)
+    sys.exit(1)
+EOF
+      echo "$group: added $SERVER, kept $(python3 -c 'import json,sys; print(", ".join(json.load(open(sys.argv[1])).get("included_servers") or []))' "$WORK/$group.json")"
       ;;
     3) echo "$group: already holds $SERVER" ;;
     *) echo "error: could not read the $group group's configuration" >&2; exit 1 ;;
   esac
 done
+
+if [[ -f "$DUET_GROUP_FILE" ]]; then
+  rc=0
+  SERVER="$SERVER" python3 - "$DUET_GROUP_FILE" <<'EOF' || rc=$?
+import json, os, sys
+path = sys.argv[1]
+g = json.load(open(path))
+servers = list(g.get("included_servers") or [])
+if os.environ["SERVER"] in servers:
+    sys.exit(3)
+g["included_servers"] = servers + [os.environ["SERVER"]]
+with open(path + ".new", "w") as f:
+    json.dump(g, f, indent=2)
+    f.write("\n")
+os.replace(path + ".new", path)
+EOF
+  case "$rc" in
+    0) echo "duet group file: added $SERVER to $DUET_GROUP_FILE" ;;
+    3) echo "duet group file: already holds $SERVER" ;;
+    *) echo "error: could not update $DUET_GROUP_FILE" >&2; exit 1 ;;
+  esac
+else
+  echo "duet group file: none at $DUET_GROUP_FILE"
+fi
 
 echo "--- verify ---"
 # A group's tools as an MCP client sees them (initialize, then tools/list).

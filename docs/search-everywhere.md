@@ -24,6 +24,11 @@ name it; clients see it as `search__search_everywhere`.
   search token never opens `/mcp`. Anonymous callers get the RFC 9728
   challenge naming `/.well-known/oauth-protected-resource/search/mcp`.
 
+A bearer refused on a direct loopback socket (the gateway holding a rotated
+key) logs `jungle-bearer-mismatch 401 POST /search/mcp`, as `/mcp` does. Each
+call shows on `/live` like a `/mcp` call, with the gateway's calls named
+`loopback-local`.
+
 Clients reach the tool through the `/claude/mcp` and `/duet/mcp` doors;
 `/search/mcp` itself is not added to the public reverse proxy's path list.
 
@@ -40,8 +45,11 @@ Clients reach the tool through the `/claude/mcp` and `/duet/mcp` doors;
 ## The two halves
 
 - **Beads**: `federatedSearch` from `src/lib/retrieval.ts`, unchanged, the
-  same engine as `retrieval_search` (20 rows per store, then the section
-  limit).
+  same engine as `retrieval_search` (20 rows per store). It joins its rows
+  store by store, so the section asks it for its most rows (100) and shares
+  its limit across stores in turn, saying how many more beads matched; a cut
+  at the limit would show only the first stores. When every store fails, the
+  section prints one line naming why instead of "No beads matched.".
 - **Infinitary**: plain JSON-RPC over HTTP to the loopback gateway's
   `infinitary` group, `http://127.0.0.1:8338/v0/groups/infinitary/mcp` (the
   same upstream as `/infinitary/mcp`; no MCP client package). It calls, in
@@ -49,7 +57,10 @@ Clients reach the tool through the `/claude/mcp` and `/duet/mcp` doors;
   filter of `status` plus title-or-body `contains` (and `updated.after`), and
   `infinitary__knowledge` with `query`. When the group lists
   `infinitary__search`, one call to it answers all three kinds instead, sent
-  only words and limit, and the three reads answer if it fails. The section
+  only words and limit, and the three reads answer if it fails or says its
+  index is still building. In its rows a card carries its task's key, so a
+  task row is named by its key and a card or knowledge row by its own id (a
+  card lists its task's key as a label). The section
   shares its limit across kinds in turn and says how many more rows matched.
   `BRIDGE_SEARCH_INFINITARY_UPSTREAM` moves the endpoint to another loopback
   port (for a scratch gateway); an off-loopback value is refused.
@@ -89,10 +100,12 @@ their kind as the store, `infinitary:task`, `infinitary:card` or
 After deploying a bridge that serves `/search/mcp`, run
 `ops/jungle-register-search.sh` on the gateway host. It registers `search`
 with the live service key, adds it to the `claude` and `duet` groups (keeping
-everything else they hold), and checks over each group's MCP endpoint that
-claude and duet list `search__search_everywhere` and chatgpt, grok and gemini
-do not. Re-run it after a service key rotation, beside
-`ops/jungle-register-bearer.sh`. `JUNGLE_LIVE=1` runs of
+everything else they hold, and failing if either lost a server), adds it to
+the duet group file `~/.local/share/mcpjungle/duet/group-duet.json` when that
+file exists, and checks over each group's MCP endpoint that claude and duet
+list `search__search_everywhere` and chatgpt, grok and gemini do not. After a
+service key rotation, `ops/jungle-register-bearer.sh` re-registers `search`
+as well, by running this script. `JUNGLE_LIVE=1` runs of
 `src/routes/jungle-parity.test.ts` assert the same group split.
 
 The full gateway endpoint (`/jungle/mcp`) lists every registered server,

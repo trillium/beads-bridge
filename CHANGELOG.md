@@ -7,7 +7,8 @@
   Infinitary connector's tasks, cards and saved knowledge in parallel, and
   answers in two labeled sections, `Beads (N across M stores)` and
   `Infinitary (tasks T, cards C, knowledge K)`, in `retrieval_search`'s row
-  format. Inputs: `query`, `limit` per section (default 10, max 30), `status`
+  format; each section shares its limit across stores or kinds and says how
+  many more matched. Inputs: `query`, `limit` per section (default 10, max 30), `status`
   open, closed or all (default all), `updated_after`, and `sections`. Infinitary
   statuses read as Beads ones: running is in_progress, open or idle is open,
   done or dropped is closed. Each half has its own 8-second limit; a half that
@@ -20,7 +21,10 @@
   and never on `/mcp`: the chatgpt, grok and gemini groups include
   `beads-bridge` whole, so a tool there would reach them. After deploy, register
   it on the gateway with `ops/jungle-register-search.sh`, which adds the
-  `search` server to the claude and duet groups only. The manifest entry names
+  `search` server to the claude and duet groups only (and to the duet group
+  file); `ops/jungle-register-bearer.sh` re-registers it after a key rotation,
+  and a refused loopback key on `/search/mcp` logs `jungle-bearer-mismatch`.
+  Its calls show on `/live`. The manifest entry names
   its endpoint, so `start_session` does not tell `/mcp` clients a refresh would
   bring it. Manifest v11. See docs/search-everywhere.md.
 

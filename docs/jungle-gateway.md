@@ -339,8 +339,8 @@ only), behind the same OAuth gate, with its own audience
 
 `/claude/mcp` (`src/routes/claude.ts`) is a scoped group door of the same
 shape as `/infinitary/mcp`: it proxies to the loopback group endpoint
-`http://127.0.0.1:8338/v0/groups/claude/mcp` (the `beads-bridge` and
-`infinitary` servers only), behind the same OAuth gate, with its own audience
+`http://127.0.0.1:8338/v0/groups/claude/mcp` (the `beads-bridge`,
+`infinitary` and `search` servers only), behind the same OAuth gate, with its own audience
 (`claudeResource(BASE)` in `src/lib/oauth.ts`). Public connector address:
 `https://mcpjungle.trilliumsmith.com/claude/mcp`.
 
@@ -351,8 +351,9 @@ shape as `/infinitary/mcp`: it proxies to the loopback group endpoint
   token opens no other door (exact-audience equality, covered by the
   all-pairs matrix in `src/routes/scoped-doors.test.ts`).
 - Host-side prerequisites are operator work, not repo changes: create the
-  `claude` group on the gateway (`included_servers: beads-bridge, infinitary`)
-  and allow the `/claude/mcp` path in the public reverse proxy.
+  `claude` group on the gateway (`included_servers: beads-bridge, infinitary,
+  search`; `ops/jungle-register-search.sh` adds `search`) and allow the
+  `/claude/mcp` path in the public reverse proxy.
 - Not part of the `JUNGLE_LIVE=1` beads-bridge-only parity set in
   `src/routes/jungle-parity.test.ts`: the group also carries Infinitary tools.
 
@@ -458,8 +459,15 @@ the `claude` and `duet` groups include it, so their clients see
 `gemini` groups do not.
 
 - Register it and add it to the two groups with `ops/jungle-register-search.sh`
-  (after the bridge that serves `/search/mcp` is deployed); the script checks
-  the group split over each group's MCP endpoint and is safe to re-run.
+  (after the bridge that serves `/search/mcp` is deployed); the script also
+  adds `search` to the duet group file (`group-duet.json`, see Claude Duet
+  doorway) so a later `update group -c` keeps it, fails if a group lost any
+  server it held, checks the group split over each group's MCP endpoint, and
+  is safe to re-run.
+- `ops/jungle-register-bearer.sh` re-registers `search` too whenever the
+  gateway holds it, so one run recovers both servers after a service key
+  rotation. A refused key on `/search/mcp` logs the same
+  `jungle-bearer-mismatch` marker as `/mcp`, naming `/search/mcp`.
 - Its Infinitary half calls back into this gateway's `infinitary` group on
   loopback, the same upstream as `/infinitary/mcp`.
 - `JUNGLE_LIVE=1` runs of `src/routes/jungle-parity.test.ts` assert that

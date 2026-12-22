@@ -15,6 +15,9 @@
 # (deregister + re-register, the only update path the jungle CLI offers),
 # shreds the temp file, then verifies the server entry and tool count.
 #
+# When the gateway also holds the `search` server (the bridge's /search/mcp),
+# it re-registers that too, through ops/jungle-register-search.sh.
+#
 # SAFE TO RE-RUN any time: registering the current key is idempotent.
 set -euo pipefail
 umask 077
@@ -91,3 +94,12 @@ print(len(json.loads(body)["result"]["tools"]))' "$WORK/live.raw")" \
   || { echo "error: live tools/list unparseable" >&2; exit 1; }
 python3 "$HERE/gateway-tools.py" report "$WORK/gw.json" "$LIVE" \
   || { echo "error: gateway tool count differs from live bridge" >&2; exit 1; }
+
+# The gateway's `search` server (/search/mcp, search_everywhere) holds the
+# same service key, so a rotation that stales one stales both.
+curl -sf -m 10 "$REGISTRY/api/v0/servers" > "$WORK/servers.json" \
+  || { echo "error: gateway servers API unreachable at $REGISTRY" >&2; exit 1; }
+if python3 -c 'import json,sys; sys.exit(0 if any(s.get("name") == "search" for s in json.load(open(sys.argv[1]))) else 1)' "$WORK/servers.json"; then
+  echo "--- search server ---"
+  TOOLKEY_PATH="$TOOLKEY_PATH" BRIDGE_SEARCH_URL="${BRIDGE_SEARCH_URL:-${BRIDGE_URL%/mcp}/search/mcp}" "$HERE/jungle-register-search.sh"
+fi
