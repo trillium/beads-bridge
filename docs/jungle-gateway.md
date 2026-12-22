@@ -355,3 +355,34 @@ shape as `/infinitary/mcp`: it proxies to the loopback group endpoint
   and allow the `/claude/mcp` path in the public reverse proxy.
 - Not part of the `JUNGLE_LIVE=1` beads-bridge-only parity set in
   `src/routes/jungle-parity.test.ts`: the group also carries Infinitary tools.
+
+## Dozer doorway
+
+`/dozer/mcp` (`src/routes/dozer.ts`) is a scoped group door of the same shape
+as `/claude/mcp`: it proxies to the loopback group endpoint
+`http://127.0.0.1:8338/v0/groups/dozer/mcp` (the servers that reach the Dozer
+firstmate, nothing else from the gateway), behind the same OAuth gate, with
+its own audience (`dozerResource(BASE)` in `src/lib/oauth.ts`). Public
+connector address: `https://mcpjungle.trilliumsmith.com/dozer/mcp`.
+
+- Why its own door: Dozer's machine serves nothing to the tailnet or the
+  internet (no Tailscale Serve or Funnel). The public edge reaches it the way
+  it reaches every group — reverse proxy → bridge → loopback gateway → the
+  group's servers — so a server the gateway starts locally (stdio over ssh,
+  like the other remote servers) is all Dozer needs; no listener of its own.
+- Discovery is served at `/.well-known/oauth-protected-resource/dozer/mcp`
+  and `/.well-known/oauth-authorization-server/dozer/mcp`; anonymous callers
+  get the RFC 9728 401 challenge pointing at that metadata.
+- A token minted for any other door never opens `/dozer/mcp`, and a dozer
+  token opens no other door (exact-audience equality, covered by the
+  all-pairs matrix in `src/routes/scoped-doors.test.ts`).
+- Host-side prerequisites are operator work, not repo changes: register
+  Dozer's server on the gateway, create the `dozer` group holding only that
+  server (`mcpjungle --registry http://127.0.0.1:8338 create group --conf
+  <file>`), and add `/dozer/mcp` to the public reverse proxy's bridge paths
+  (the well-known paths are already routed by prefix). Until the group
+  exists, a valid dozer token reaches the gateway, which answers `404
+  {"error":"tool group not found: dozer"}`.
+- Not part of the `JUNGLE_LIVE=1` beads-bridge-only parity set in
+  `src/routes/jungle-parity.test.ts`: the group carries Dozer's tools, not
+  `beads-bridge`.

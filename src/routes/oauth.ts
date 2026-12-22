@@ -26,6 +26,7 @@ import {
   cimdRedirectUris,
   claudeResource,
   consumeCode,
+  dozerResource,
   geminiResource,
   infinitaryResource,
   grantApproval,
@@ -99,6 +100,9 @@ mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/infinitary/mcp', 
 // Scoped Claude front-door audience (resource https://host/claude/mcp).
 const claudeProtectedHandler = protectedResourceHandler({ authServerUrls: [ISSUER], resourceUrl: claudeResource(BASE) })
 mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/claude/mcp', claudeProtectedHandler)
+// Dozer front-door audience (resource https://host/dozer/mcp).
+const dozerProtectedHandler = protectedResourceHandler({ authServerUrls: [ISSUER], resourceUrl: dozerResource(BASE) })
+mountFetch(oauthRouter, '/.well-known/oauth-protected-resource/dozer/mcp', dozerProtectedHandler)
 
 const authorizationHandler = (_req: Request, res: Response) => {
   res.json(buildAuthorizationServerMetadata(ISSUER))
@@ -121,6 +125,8 @@ oauthRouter.get('/.well-known/oauth-authorization-server/gemini/mcp', authorizat
 oauthRouter.get('/.well-known/oauth-authorization-server/infinitary/mcp', authorizationHandler)
 // Scoped Claude front-door audience (resource https://host/claude/mcp).
 oauthRouter.get('/.well-known/oauth-authorization-server/claude/mcp', authorizationHandler)
+// Dozer front-door audience (resource https://host/dozer/mcp).
+oauthRouter.get('/.well-known/oauth-authorization-server/dozer/mcp', authorizationHandler)
 
 // ── Dynamic client registration (RFC 7591, public clients) ──────────────────
 
