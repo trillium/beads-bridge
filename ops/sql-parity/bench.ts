@@ -25,11 +25,13 @@ async function compare<T>(label: string, fn: () => Promise<T>, key: (t: T) => st
   let oldOut = '', newOut = '', oSp = 0, nSp = 0, nSql = 0, nFb = 0
   for (let i = 0; i < runs; i++) {
     const o = await measure('old', fn); const n = await measure('new', fn)
-    res.old.push(o.ms); res.new.push(n.ms); oldOut = key(o.out); newOut = key(n.out); oSp = o.spawns; nSp = n.spawns; nSql = n.sql; nFb = n.fb
+    res.old.push(o.ms); res.new.push(n.ms); oldOut = key(o.out); newOut = key(n.out); oSp = o.spawns; nSp = n.spawns; nSql = n.sql; nFb = Math.max(nFb, n.fb)
   }
   console.log(JSON.stringify({ label, identical: oldOut === newOut, bytes: oldOut.length, old_ms: Math.round(median(res.old)), new_ms: Math.round(median(res.new)), old_spawns: oSp, new_spawns: nSp, new_sql_queries: nSql, new_fallbacks: nFb }))
   if (oldOut !== newOut) { let i = 0; while (oldOut[i] === newOut[i]) i++; console.log('  first diff @', i, JSON.stringify(oldOut.slice(Math.max(0, i - 80), i + 120)), '\n  vs', JSON.stringify(newOut.slice(Math.max(0, i - 80), i + 120))) }
+  return { identical: oldOut === newOut, fallbacks: nFb }
 }
+let failed = false
 
 if (what === 'bundle') {
   setMode('new')
@@ -53,10 +55,14 @@ if (what === 'bundle') {
   await compare('retrieval_claimed all stores', () => claimedBeads({ limit: 20, staleAfterMs: 1000 }), (r) => JSON.stringify({ ...r, rows: r.rows.map((x) => ({ ...x, claimAgeMs: undefined })) }))
 } else if (what === 'search') {
   // Several words, an id-looking query and a token holding a LIKE wildcard
-  // each take a different branch of the search predicate.
+  // each take a different branch of the search predicate. "store guard" and
+  // "agent work" matched more than 1500 open beads in one store (brain, task),
+  // where SQL used to decline. A fallback fails the run: bd then answered both
+  // sides, so "identical" proves nothing about SQL.
   const qs = process.argv.slice(3)
-  for (const q of qs.length ? qs : ['bridge', 'beads bridge', 'sql reader login', 'retrieval search timeout fallback', 'beads-bridge', 'brain_unified', 'Résumé']) {
-    await compare(`retrieval_search(${JSON.stringify(q)}) all stores`, () => federatedSearch(q, { perStore: 20, limit: 30 }), (r) => JSON.stringify(r))
+  for (const q of qs.length ? qs : ['bridge', 'beads bridge', 'sql reader login', 'retrieval search timeout fallback', 'beads-bridge', 'brain_unified', 'Résumé', 'store guard', 'agent work']) {
+    const r = await compare(`retrieval_search(${JSON.stringify(q)}) all stores`, () => federatedSearch(q, { perStore: 20, limit: 30 }), (r) => JSON.stringify(r))
+    if (!r.identical || r.fallbacks > 0) failed = true
   }
 }
 else if (what === 'snapshot-find') {
@@ -74,4 +80,4 @@ else if (what === 'snapshot-find') {
     await compare(`bead_connections ${root}`, () => beadConnections(root), (r) => ('error' in r ? r.error : formatConnections(r) + JSON.stringify(r)))
   }
 }
-process.exit(0)
+process.exit(failed ? 1 : 0)
