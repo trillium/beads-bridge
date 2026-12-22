@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
 import { BASE, toolKey } from '../config'
-import { audienceResources, mcpResource, mintTokenPair, searchResource } from '../lib/oauth'
+import { audienceResources, mcpResource, mintTokenPair, normalizeResource, searchResource } from '../lib/oauth'
 import { mcpRouter } from './mcp'
 import { oauthRouter } from './oauth'
 import { SEARCH_PATH, searchRouter } from './search'
@@ -92,6 +92,9 @@ describe('/search/mcp gates', () => {
     assert.equal(res.status, 200)
     assert.equal(((await res.json()) as { resource?: string }).resource, `${BASE}/search/mcp`)
     assert.equal((await fetch(`${base}/.well-known/oauth-authorization-server/search/mcp`)).status, 200)
+    // The OAuth server grants it as an audience (authorize and token both
+    // read normalizeResource), or a client could never get a token for it.
+    assert.equal(normalizeResource(BASE, `${BASE}/search/mcp`), `${BASE}/search/mcp`)
   })
 
   it('refuses a token minted for every other audience', async () => {
