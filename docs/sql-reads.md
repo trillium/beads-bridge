@@ -7,7 +7,8 @@ all-stores `retrieval_*` sweep was 55 spawns, a 47-bead `retrieval_snapshot`
 hundreds, and several paths used blocking `spawnSync`, freezing the single bun
 event loop (a concurrent `whoami` waited >1 s behind `bead_connections`).
 Every store lives in one shared Dolt database (`brain_unified`, 127.0.0.1:3307
-on the brain host), so a sweep is one SELECT. Writes are untouched: they stay
+on the brain host), so a sweep reads it over one connection pool instead of
+spawning a process per store. Writes are untouched: they stay
 in `src/lib/mutate.ts` (bd, shell-free argv, verified receipts).
 
 ## Pieces
@@ -97,7 +98,21 @@ and one SQL statement gives every comment count so zero-comment beads skip
 3. **Dolt dialect.** A lone parenthesised `(SELECT … LIMIT n)` is a syntax error
    (`unionAll` drops the parentheses for one part), and `UNION ALL … WHERE id IN
    (…)` plans as a full scan (1.4 s vs 2 ms), so issues/wisps lookups are
-   parallel statements.
+   parallel statements. Dolt also runs a `UNION ALL`'s parts one after another
+   on one core, so `sqlListSweep`/`sqlSearchSweep` send one statement per store
+   and table, `BEADS_BRIDGE_SQL_POOL` at a time (`sqlQueryAll`), and concatenate
+   the rows in the order the `UNION ALL` returned them.
+   **Namespace wildcards.** bd scopes a store with `id LIKE CONCAT(prefix, '-%')`
+   and does not escape the prefix, so the `_` in `person_leads` is a wildcard.
+   Dolt plans `id LIKE 'task-%'` as an index range but scans every issue for
+   `id LIKE 'person_leads-%'` (over a second per such store in a search).
+   `namespaceSql` keeps bd's exact pattern and ANDs an implied pattern on the
+   text before the first wildcard (`id LIKE 'person%'`), which Dolt plans as a
+   range; the rows are the same.
+   **Search tokens.** bd matches a token with `LOWER(col) LIKE '%tok%'`. For a
+   token without `_`, `%` or `\` the port uses `LOCATE(tok, LOWER(col)) > 0`,
+   the same rows in less than half the time over description and comment
+   text; a token holding one of those keeps `LIKE`, where it is a wildcard.
 4. **Not ported (still bd, batched where possible):** `bd history`
    (`retrieval_activity` history lines), `attachClaimedDetail`, the text
    routes `GET /:store`, `GET /:id`, `/next`, `/action/next` (`bd()` execSync in
@@ -112,8 +127,10 @@ and one SQL statement gives every comment count so zero-comment beads skip
 ## Tests
 
 - Unit (fixtures, no DB): `src/lib/sql.test.ts` (read-only guard rejects every
-  non-SELECT, config, flag, fallback), `src/lib/sql-beads.test.ts` (filter
-  building binds all user text, ranking, `splitShow`, `unionAll`, BFS with
+  non-SELECT, config, flag, fallback, `sqlQueryAll` order, pool cap and stop on
+  failure), `src/lib/sql-beads.test.ts` (filter
+  building binds all user text, LOCATE vs LIKE per search token, `namespaceSql`,
+  ranking, `splitShow`, `unionAll`, BFS with
   prefetch, partial-id resolution (unique / ambiguous / none / exact-hash) and the
   double listing of a resolved mention, `runListQuery` fallback with an unreachable DB),
   `src/lib/query-order.test.ts` (date bounds, status-feed order, ties, keyset pages).
@@ -122,11 +139,17 @@ and one SQL statement gives every comment count so zero-comment beads skip
 - **Parity is a live read-only run, not fixtures**: `ops/sql-parity/run.sh`
   copies the tree to a scratch dir on the brain host (never the live app dir,
   nothing deployed or restarted) and runs OLD (`BEADS_BRIDGE_SQL=off`) and NEW on
-  identical inputs, asserting byte-identical rendered output.
+  identical inputs, asserting byte-identical rendered output. Where the scratch
+  host's default login is refused, run a script from a checkout on the brain
+  host with only the reader's `BEADS_BRIDGE_SQL_*` lines in an env file
+  (`bun --env-file=<file> <checkout>/ops/sql-parity/bench.ts search`), started
+  from a folder outside any git checkout: some store wrappers route by the
+  current repository and then report errors bd would not report elsewhere.
 
 ```sh
 ops/sql-parity/run.sh bench.ts bundle                     # beads_bundle N=10, N=40
 ops/sql-parity/run.sh bench.ts retrieval                  # search/activity/claimed, default sweep
+ops/sql-parity/run.sh bench.ts search ['q'…]              # all-store search: several words, id-like, wildcard token
 RUNS=2 ops/sql-parity/run.sh bench.ts snapshot project-nuj9 status-1l1
 ops/sql-parity/run.sh bench.ts connections brain-se7t task-1rk93
 ops/sql-parity/run.sh list.ts                             # runListQuery vs bd, 69 filter shapes
@@ -137,6 +160,23 @@ ops/sql-parity/run.sh partial.ts                          # bd partial-id resolu
 ```
 
 ## Evidence (brain host, read-only; median of RUNS; spawns = bd subprocesses)
+
+All-store `retrieval_search`, 65 stores, ~50k issues and ~65k comments, median
+of 3 (`bench.ts search`). Before is the previous single `UNION ALL` statement;
+"fell back" means it hit the 10 s statement timeout (or the cool-down after
+one) and answered through bd. Output was byte-identical to bd in every run.
+
+| Query | bd | SQL before | SQL after |
+|---|---|---|---|
+| `bridge` | 5250 ms | 7878 ms | 368 ms |
+| `beads bridge` | 6159 ms | 15616 ms, fell back | 587 ms |
+| `sql reader login` | 6579 ms | 6377 ms, fell back | 906 ms |
+| `retrieval search timeout fallback` | 7080 ms | 17662 ms, fell back | 1203 ms |
+| `beads-bridge` (id-like) | 7064 ms | 6615 ms | 340 ms |
+| `brain_unified` (wildcard token) | 5097 ms | 8521 ms | 610 ms |
+| `Résumé` | 5068 ms | 8963 ms | 369 ms |
+
+Earlier measurements, from the first SQL port:
 
 | Case | Before | After |
 |---|---|---|

@@ -63,7 +63,7 @@ export async function loadGraphNodes(refs: BeadRef[], label: string): Promise<Ma
   return out
 }
 
-/** `list --label L --all --limit 8` per store for every label, one statement per label. */
+/** `list --label L --all --limit 8` per store for every label, one sweep per label. */
 export async function loadLabelPeers(
   labels: string[],
   stores: string[],

@@ -3,7 +3,7 @@
 // WHY: every bead read used to spawn one `bd` subprocess per item or store
 // (a 55-store sweep = 55 spawns; a 47-bead snapshot = hundreds). This module
 // is the ONE small door for reading bead rows over the mysql protocol
-// instead, so a sweep is one statement. It is read-only by construction:
+// instead, so a sweep spawns no process. It is read-only by construction:
 // `assertReadOnlySql` rejects everything but a single SELECT, and the pool
 // exposes no write API. Mutations stay in src/lib/mutate.ts (bd).
 //
@@ -169,6 +169,33 @@ export async function sqlQuery(sql: string, params: SqlParam[] = []): Promise<Sq
   } finally {
     if (timer) clearTimeout(timer)
   }
+}
+
+// Run many read-only statements at most `pool` at a time, results in input
+// order. Dolt runs one statement on one core, so a sweep split into
+// statements finishes in about its largest part instead of the sum of all
+// parts. Capping at the pool size keeps other callers' statements
+// interleaved with a sweep's instead of queued behind all of it.
+export async function sqlQueryAll(
+  statements: { sql: string; params?: SqlParam[] }[],
+  run: (sql: string, params: SqlParam[]) => Promise<SqlRow[]> = sqlQuery,
+): Promise<SqlRow[][]> {
+  const out: SqlRow[][] = new Array(statements.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < statements.length) {
+      const i = next++
+      try {
+        out[i] = await run(statements[i].sql, statements[i].params ?? [])
+      } catch (e) {
+        // The caller falls back to bd on the first failure: start no more parts.
+        next = statements.length
+        throw e
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(sqlConfig().pool, statements.length) }, worker))
+  return out
 }
 
 // Optimise-with-fallback: try the SQL implementation; on ANY failure (or when

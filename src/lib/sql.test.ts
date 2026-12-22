@@ -9,6 +9,7 @@ import {
   sqlConfig,
   sqlEnabled,
   sqlQuery,
+  sqlQueryAll,
   withSqlFallback,
   resetSqlStats,
   sqlStats,
@@ -138,5 +139,49 @@ describe('config + rollout flag', () => {
     const out = await withSqlFallback('t', async () => 'sql', async () => { bdCalled = true; return 'bd' })
     assert.equal(out, 'sql')
     assert.equal(bdCalled, false)
+  })
+})
+
+// A sweep runs one statement per store instead of one UNION ALL, so stores
+// are read in parallel. The rows must still come back in the UNION ALL's part
+// order, or a list without a re-sort changes its output order.
+describe('sqlQueryAll', () => {
+  const saved = process.env.BEADS_BRIDGE_SQL_POOL
+  afterEach(() => {
+    if (saved === undefined) delete process.env.BEADS_BRIDGE_SQL_POOL
+    else process.env.BEADS_BRIDGE_SQL_POOL = saved
+  })
+  const parts = ['task', 'brain', 'ideas', 'person_leads', 'inbox'].map((p) => ({ sql: 'SELECT id FROM issues WHERE id LIKE ?', params: [`${p}-%`] }))
+
+  it('returns each statement its own rows in input order, at most the pool size in flight', async () => {
+    process.env.BEADS_BRIDGE_SQL_POOL = '2'
+    let inFlight = 0
+    let most = 0
+    // Earlier parts finish later, so completion order is the reverse of input order.
+    const run = async (_sql: string, params: unknown[]): Promise<Record<string, unknown>[]> => {
+      inFlight++
+      most = Math.max(most, inFlight)
+      const prefix = String(params[0])
+      await new Promise((r) => setTimeout(r, 5 * (parts.length - parts.findIndex((p) => p.params[0] === prefix))))
+      inFlight--
+      return [{ id: prefix.replace('-%', '-a1') }]
+    }
+    const out = await sqlQueryAll(parts, run)
+    assert.deepEqual(out.map((rows) => rows[0].id), ['task-a1', 'brain-a1', 'ideas-a1', 'person_leads-a1', 'inbox-a1'])
+    assert.equal(most, 2)
+  })
+
+  it('starts no further statement once one fails, and rejects with that failure', async () => {
+    process.env.BEADS_BRIDGE_SQL_POOL = '2'
+    const started: string[] = []
+    const run = async (_sql: string, params: unknown[]): Promise<Record<string, unknown>[]> => {
+      started.push(String(params[0]))
+      if (params[0] === 'brain-%') throw new Error('sql statement timed out after 10000ms')
+      await new Promise((r) => setTimeout(r, 5))
+      return []
+    }
+    await assert.rejects(sqlQueryAll(parts, run), /timed out after 10000ms/)
+    await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(started, ['task-%', 'brain-%'])
   })
 })
