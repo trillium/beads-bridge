@@ -376,13 +376,22 @@ connector address: `https://mcpjungle.trilliumsmith.com/dozer/mcp`.
 - A token minted for any other door never opens `/dozer/mcp`, and a dozer
   token opens no other door (exact-audience equality, covered by the
   all-pairs matrix in `src/routes/scoped-doors.test.ts`).
-- Host-side prerequisites are operator work, not repo changes: register
-  Dozer's server on the gateway, create the `dozer` group holding only that
-  server (`mcpjungle --registry http://127.0.0.1:8338 create group --conf
-  <file>`), and add `/dozer/mcp` to the public reverse proxy's bridge paths
-  (the well-known paths are already routed by prefix). Until the group
-  exists, a valid dozer token reaches the gateway, which answers `404
-  {"error":"tool group not found: dozer"}`.
+- The `dozer` group holds one server, `dozer-firstmate-send`
+  (`mcpjungle get group dozer`). It is stdio over ssh to m2mini0 with a
+  dedicated key that m2mini0 restricts to one forced command, accepts only
+  from the gateway host's address, and allows no terminal or forwarding. The
+  forced command runs the Firstmate Share MCP server (`fms_mcp.py`, Python
+  stdlib only) aimed at m2mini0's own Firstmate Share receiver on
+  `127.0.0.1:8770`, using the receiver's bearer secret file there.
+- Its two tools arrive as `dozer-firstmate-send__list_firstmates` (the
+  receiver's `GET /targets`) and `dozer-firstmate-send__send_to_firstmate`
+  (`POST /share` to a target from that list). The tool list does not depend
+  on the receiver; when the receiver is not running or its secret file is
+  missing, each call returns a tool error naming the cause.
+- The group and server are gateway config, not code: create them with
+  `mcpjungle --registry http://127.0.0.1:8338 register -c <server file>` and
+  `create group --conf <group file>`. `/dozer/mcp` is on the public reverse
+  proxy's bridge path list (the well-known paths are routed by prefix).
 - Not part of the `JUNGLE_LIVE=1` beads-bridge-only parity set in
   `src/routes/jungle-parity.test.ts`: the group carries Dozer's tools, not
   `beads-bridge`.
