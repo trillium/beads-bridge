@@ -1,0 +1,230 @@
+"""Fleet shell background jobs, end to end except the ssh hop.
+
+The intent comes from the approved fleet shell plan (Beads brain-uqsug): a run
+that outlasts its limit keeps running and is read later by id; job_read,
+job_wait, job_kill and job_list work on it; later answers report jobs that
+ended; recent_jobs lists every computer's jobs newest first and shows a
+computer that does not answer as last known. Other local tools import run()
+and read exit_code, stdout and stderr, and computers not yet updated still
+send the original request, so both stay as they were.
+
+Each "computer" is a scratch home folder running the real fleet-shell-run;
+only ssh_argv is replaced, by a local python3 started with that HOME.
+
+    /usr/bin/python3 -m unittest ops/fleet-shell/test_fleet_shell.py
+"""
+import json, os, shutil, subprocess, sys, tempfile, time, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WRAPPER = os.path.join(HERE, "fleet-shell-run")
+sys.path.insert(0, HERE)
+import fleet_shell_mcp as f  # noqa: E402
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+class FleetShell(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="fleet-shell-test-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.homes = {}
+        for name in ("alpha", "beta"):
+            self.homes[name] = os.path.join(self.root, name)
+            os.makedirs(self.homes[name])
+        self.comps = {n: {"host": "127.0.0.1", "user": n} for n in ("alpha", "beta", "gamma")}
+        self._saved = (f.ssh_argv, f.LOG, f.LEDGER)
+        f.LOG = os.path.join(self.root, "commands.jsonl")
+        f.LEDGER = os.path.join(self.root, "jobs.jsonl")
+
+        def local_argv(name, comp, connect_s):
+            if name not in self.homes:
+                # What ssh prints and exits with when a computer is asleep.
+                return ["/bin/sh", "-c", "echo 'ssh: connect to host 100.96.0.1 port 22: "
+                        "Operation timed out' >&2; exit 255"]
+            return ["/usr/bin/env", "HOME=" + self.homes[name], "SHELL=/bin/sh", "/usr/bin/python3", WRAPPER]
+
+        f.ssh_argv = local_argv
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        f.ssh_argv, f.LOG, f.LEDGER = self._saved
+        for home in self.homes.values():
+            jobs = os.path.join(home, ".local/state/fleet-shell/jobs")
+            for jid in os.listdir(jobs) if os.path.isdir(jobs) else []:
+                pid = (f_read(os.path.join(jobs, jid, "pid.json")) or {}).get("pgid")
+                if pid:
+                    try:
+                        os.killpg(pid, 9)
+                    except OSError:
+                        pass
+
+    def run_on(self, name, **args):
+        return f.run(name, self.comps[name], args)
+
+    def job(self, name, tool, **args):
+        return f.call_tool(name, self.comps, tool, args)
+
+    def jobs_dir(self, name):
+        return os.path.join(self.homes[name], ".local/state/fleet-shell/jobs")
+
+    # -- runs that end in time keep the answer other tools read ---------------
+    def test_run_that_ends_in_time_keeps_stdout_and_stderr_apart(self):
+        r = self.run_on("alpha", command="echo out1; echo err1 >&2; echo out2; exit 3", timeout_s=10)
+        self.assertEqual(r["exit_code"], 3)
+        self.assertEqual(r["stdout"], "out1\nout2\n")
+        self.assertEqual(r["stderr"], "err1\n")
+        self.assertFalse(r["timed_out"])
+        self.assertTrue(r["done"])
+        self.assertEqual(sorted(os.listdir(self.jobs_dir("alpha"))), [".notice.lock", ".prune.lock"])
+
+    # -- the plan: a run past its limit keeps running ---------------------------
+    def test_run_past_its_limit_keeps_running_and_is_read_later_by_id(self):
+        r = self.run_on("alpha", command="echo first; sleep 3; echo second; exit 4", timeout_s=1)
+        self.assertFalse(r["done"])
+        self.assertIsNone(r["exit_code"])
+        self.assertEqual(r["output"], "first\n")
+        self.assertEqual(r["next_offset"], len(b"first\n"))
+        pid = f_read(os.path.join(self.jobs_dir("alpha"), r["job_id"], "pid.json"))["pid"]
+        self.assertTrue(alive(pid))
+        w = self.job("alpha", "job_wait", job_id=r["job_id"], timeout_s=10, offset=r["next_offset"])
+        self.assertTrue(w["done"])
+        self.assertEqual(w["exit_code"], 4)
+        self.assertEqual(w["text"], "second\n")
+        self.assertLess(w["waited_ms"], 4000)
+        whole = self.job("alpha", "job_read", job_id=r["job_id"])
+        self.assertEqual(whole["text"], "first\nsecond\n")
+        self.assertEqual(whole["next_offset"], len(b"first\nsecond\n"))
+        self.assertFalse(whole["more"])
+        last = self.job("alpha", "job_read", job_id=r["job_id"], offset=-7)
+        self.assertEqual(last["text"], "second\n")
+
+    def test_background_answers_at_once(self):
+        t0 = time.time()
+        r = self.run_on("alpha", command="sleep 2; echo late", background=True)
+        self.assertLess(time.time() - t0, 1.5)
+        self.assertFalse(r["done"])
+        w = self.job("alpha", "job_wait", job_id=r["job_id"], timeout_s=10)
+        self.assertEqual((w["exit_code"], w["text"]), (0, "late\n"))
+
+    def test_job_wait_returns_at_its_limit_while_the_job_runs_on(self):
+        r = self.run_on("alpha", command="sleep 6", background=True)
+        t0 = time.time()
+        w = self.job("alpha", "job_wait", job_id=r["job_id"], timeout_s=1)
+        self.assertLess(time.time() - t0, 3)
+        self.assertFalse(w["done"])
+        self.assertEqual(w["state"], "running")
+
+    def test_job_kill_stops_the_whole_process_group(self):
+        r = self.run_on("alpha", command="sleep 300 & sleep 300; wait", timeout_s=1)
+        k = self.job("alpha", "job_kill", job_id=r["job_id"])
+        self.assertTrue(k["killed"])
+        self.assertEqual(k["state"], "finished")
+        self.assertEqual(k["exit_code"], 143)
+        pgid = f_read(os.path.join(self.jobs_dir("alpha"), r["job_id"], "pid.json"))["pgid"]
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(pgid, 0)
+
+    def test_job_list_is_newest_first(self):
+        a = self.run_on("alpha", command="sleep 1; echo a", background=True)
+        time.sleep(1.1)
+        b = self.run_on("alpha", command="echo b; sleep 2", timeout_s=1)
+        lst = self.job("alpha", "job_list")
+        self.assertEqual([j["job_id"] for j in lst["jobs"]], [b["job_id"], a["job_id"]])
+        self.assertEqual(lst["jobs"][0]["command"], "echo b; sleep 2")
+
+    # -- answers report jobs that ended since last seen -------------------------
+    def test_a_job_that_ends_is_reported_once_by_the_next_answer(self):
+        r = self.run_on("alpha", command="echo done; exit 2", background=True)
+        time.sleep(0.5)
+        nxt = self.run_on("alpha", command="true", timeout_s=5)
+        self.assertEqual([(j["job_id"], j["exit_code"], j["output_bytes"]) for j in nxt["finished_jobs"]],
+                         [(r["job_id"], 2, len(b"done\n"))])
+        again = self.run_on("alpha", command="true", timeout_s=5)
+        self.assertNotIn("finished_jobs", again)
+
+    def test_a_job_read_to_its_end_is_not_reported_again(self):
+        r = self.run_on("alpha", command="sleep 1", background=True)
+        self.job("alpha", "job_wait", job_id=r["job_id"], timeout_s=10)
+        self.assertNotIn("finished_jobs", self.run_on("alpha", command="true", timeout_s=5))
+
+    # -- computers still on the original wrapper --------------------------------
+    def test_the_original_request_still_kills_at_its_limit(self):
+        env = dict(os.environ, HOME=self.homes["beta"], SHELL="/bin/sh")
+        p = subprocess.run(["/usr/bin/python3", WRAPPER], input=json.dumps(
+            {"command": "echo before; sleep 30", "timeout_s": 1}) + "\n",
+            capture_output=True, text=True, env=env, timeout=20)
+        r = json.loads(p.stdout)
+        self.assertEqual((r["exit_code"], r["timed_out"], r["stdout"]), (124, True, "before\n"))
+        self.assertFalse(os.path.exists(self.jobs_dir("beta")))
+
+    def test_job_ids_cannot_leave_the_jobs_folder(self):
+        with self.assertRaises(ValueError):
+            self.job("alpha", "job_read", job_id="../alpha")
+
+    # -- the fleet-wide list ------------------------------------------------------
+    def test_recent_jobs_lists_every_computer_newest_first(self):
+        a = self.run_on("alpha", command="echo from alpha; exit 5", background=True)
+        time.sleep(1.1)
+        b = self.run_on("beta", command="echo from beta; sleep 5", timeout_s=1)
+        time.sleep(0.5)
+        r = f.recent_jobs(self.comps, {})
+        rows = [(j["machine"], j["job_id"], j["state"]) for j in r["jobs"]]
+        self.assertEqual(rows, [("beta", b["job_id"], "running"), ("alpha", a["job_id"], "finished")])
+        self.assertEqual(r["jobs"][1]["exit_code"], 5)
+        self.assertEqual(r["jobs"][1]["tail"], "from alpha\n")
+        self.assertEqual(r["jobs"][0]["command"], "echo from beta; sleep 5")
+        self.assertEqual(r["machines"], {"alpha": "ok", "beta": "ok"})
+        running = f.recent_jobs(self.comps, {"state": "running"})
+        self.assertEqual([j["job_id"] for j in running["jobs"]], [b["job_id"]])
+        only_alpha = f.recent_jobs(self.comps, {"machine": "alpha"})
+        self.assertEqual([j["job_id"] for j in only_alpha["jobs"]], [a["job_id"]])
+
+    def test_a_computer_that_does_not_answer_shows_last_known(self):
+        f.ledger_started("gamma", "20261221-101500-ab12", "make release", "~/app", f.now_iso())
+        r = f.recent_jobs(self.comps, {})
+        row = r["jobs"][0]
+        self.assertEqual((row["machine"], row["state"], row["unreachable"]), ("gamma", "running", True))
+        self.assertIn("Operation timed out", r["machines"]["gamma"])
+
+    def test_recent_jobs_leaves_out_jobs_older_than_since_hours(self):
+        f.ledger_started("alpha", "20261201-000000-0000", "old", "~", "2026-12-01T00:00:00Z")
+        self.assertEqual(f.recent_jobs(self.comps, {"since_hours": 24})["jobs"], [])
+
+    # -- housekeeping ---------------------------------------------------------------
+    def test_finished_jobs_older_than_seven_days_are_removed(self):
+        r = self.run_on("alpha", command="echo x", background=True)
+        self.job("alpha", "job_wait", job_id=r["job_id"], timeout_s=10)
+        d = os.path.join(self.jobs_dir("alpha"), r["job_id"])
+        ex = f_read(os.path.join(d, "exit.json"))
+        ex["ended_ts"] -= 8 * 86400
+        with open(os.path.join(d, "exit.json"), "w") as fh:
+            json.dump(ex, fh)
+        self.run_on("alpha", command="true", timeout_s=5)
+        self.assertFalse(os.path.exists(d))
+
+    def test_a_job_whose_supervisor_died_is_lost_not_running(self):
+        r = self.run_on("alpha", command="sleep 30", background=True)
+        d = os.path.join(self.jobs_dir("alpha"), r["job_id"])
+        sup = f_read(os.path.join(d, "pid.json"))["supervisor"]
+        os.kill(sup, 9)
+        time.sleep(0.3)
+        s = self.job("alpha", "job_read", job_id=r["job_id"])
+        self.assertEqual((s["state"], s["done"]), ("lost", True))
+
+
+def f_read(path):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+if __name__ == "__main__":
+    unittest.main()
