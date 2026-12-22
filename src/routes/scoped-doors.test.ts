@@ -11,8 +11,8 @@
 // Unit tests: FUNNEL_BASE=https://example.test bun test src/routes/scoped-doors.test.ts
 // (Importing a door pulls BASE from config, so FUNNEL_BASE must be set.)
 // Live tests need the loopback gateway (launchd com.mcpjungle.gateway) with the
-// `chatgpt`, `grok`, `gemini`, `infinitary`, `claude` and `dozer` tool groups registered, and run
-// only with JUNGLE_LIVE=1 — loopback only, never public.
+// `chatgpt`, `grok`, `gemini`, `infinitary`, `claude`, `dozer`, `m2mini0` and `duet` tool groups registered, and
+// run only with JUNGLE_LIVE=1 — loopback only, never public.
 import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync } from 'node:fs'
@@ -26,6 +26,8 @@ import {
   dozerResource,
   geminiResource,
   infinitaryResource,
+  m2mini0Resource,
+  duetResource,
   grokResource,
   jungleResource,
   mcpResource,
@@ -38,6 +40,8 @@ import { CLAUDE_UPSTREAM, claudeRouter, verifyClaudeToken } from './claude'
 import { DOZER_UPSTREAM, dozerRouter, verifyDozerToken } from './dozer'
 import { GEMINI_UPSTREAM, geminiRouter, verifyGeminiToken } from './gemini'
 import { INFINITARY_UPSTREAM, infinitaryRouter, verifyInfinitaryToken } from './infinitary'
+import { M2MINI0_UPSTREAM, m2mini0Router, verifyM2mini0Token } from './m2mini0'
+import { DUET_UPSTREAM, duetRouter, verifyDuetToken } from './duet'
 import { GROK_UPSTREAM, grokRouter, verifyGrokToken } from './grok'
 import { oauthRouter } from './oauth'
 
@@ -124,6 +128,26 @@ const DOORS: Door[] = [
     router: dozerRouter,
     beadsBridgeOnly: false,
   },
+  {
+    name: 'm2mini0',
+    path: '/m2mini0/mcp',
+    upstream: M2MINI0_UPSTREAM,
+    file: 'src/routes/m2mini0.ts',
+    verify: verifyM2mini0Token,
+    resource: m2mini0Resource,
+    router: m2mini0Router,
+    beadsBridgeOnly: false,
+  },
+  {
+    name: 'duet',
+    path: '/duet/mcp',
+    upstream: DUET_UPSTREAM,
+    file: 'src/routes/duet.ts',
+    verify: verifyDuetToken,
+    resource: duetResource,
+    router: duetRouter,
+    beadsBridgeOnly: false,
+  },
 ]
 
 // Every audience the server mints for. The OAuth server, the gates and the
@@ -138,6 +162,8 @@ const AUDIENCES: { name: string; resource: (base: string) => string }[] = [
   { name: 'infinitary', resource: infinitaryResource },
   { name: 'claude', resource: claudeResource },
   { name: 'dozer', resource: dozerResource },
+  { name: 'm2mini0', resource: m2mini0Resource },
+  { name: 'duet', resource: duetResource },
 ]
 
 // ── Audience isolation (the boundary that must never widen) ────────────────
@@ -210,7 +236,7 @@ describe('scoped door wiring (source contract)', () => {
     const lib = readFileSync(join(root, 'src/lib/oauth.ts'), 'utf8')
     const fn = /export function audienceResources\(base: string\): string\[\] \{([\s\S]*?)\n\}/.exec(lib)
     assert.ok(fn, 'audienceResources must exist')
-    for (const path of ['/mcp', '/jungle/mcp', '/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp', '/claude/mcp']) {
+    for (const path of ['/mcp', '/jungle/mcp', '/chatgpt/mcp', '/grok/mcp', '/gemini/mcp', '/infinitary/mcp', '/claude/mcp', '/m2mini0/mcp', '/duet/mcp']) {
       assert.ok(fn[1].includes(`\${bare}${path}`), `audienceResources must carry ${path}`)
     }
     assert.ok(

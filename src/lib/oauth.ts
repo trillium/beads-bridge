@@ -98,7 +98,7 @@ export function validateCimdDoc(clientId: string, doc: unknown): { ok: boolean; 
 // client asks for anything else (RFC 8707 audience binding). All entries are
 // returned verbatim so each gate can enforce exact-audience equality: a token
 // minted for one audience never opens another (/mcp, /jungle/mcp, and the
-// scoped group doors /chatgpt/mcp, /grok/mcp, /gemini/mcp, /infinitary/mcp, /claude/mcp, /dozer/mcp).
+// scoped group doors /chatgpt/mcp, /grok/mcp, /gemini/mcp, /infinitary/mcp, /claude/mcp, /dozer/mcp, /m2mini0/mcp, /duet/mcp).
 //
 // One source of truth on purpose: `normalizeResource` and the
 // `invalid_target` rejection both read this list, so a door cannot be mounted
@@ -114,6 +114,8 @@ export function audienceResources(base: string): string[] {
     `${bare}/infinitary/mcp`,
     `${bare}/claude/mcp`,
     `${bare}/dozer/mcp`,
+    `${bare}/m2mini0/mcp`,
+    `${bare}/duet/mcp`,
   ]
 }
 
@@ -182,6 +184,21 @@ export function claudeResource(base: string): string {
 // so dozer tokens never cross-accept.
 export function dozerResource(base: string): string {
   return `${base.replace(/\/$/, '')}/dozer/mcp`
+}
+
+// Per-machine m2mini0 front-door resource: same shape again, aimed at the
+// loopback MCPJungle `m2mini0` tool group (the m2mini0-shell server only; see
+// src/routes/m2mini0.ts). A distinct audience so m2mini0 tokens never
+// cross-accept.
+export function m2mini0Resource(base: string): string {
+  return `${base.replace(/\/$/, '')}/m2mini0/mcp`
+}
+
+// Claude Duet front-door resource: same shape again, aimed at the loopback
+// MCPJungle `duet` tool group (a trimmed set for Claude Duet; see
+// src/routes/duet.ts). A distinct audience so duet tokens never cross-accept.
+export function duetResource(base: string): string {
+  return `${base.replace(/\/$/, '')}/duet/mcp`
 }
 
 export function parseScope(scope: string | undefined): string[] | null {
