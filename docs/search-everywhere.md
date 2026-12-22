@@ -45,11 +45,14 @@ Clients reach the tool through the `/claude/mcp` and `/duet/mcp` doors;
 ## The two halves
 
 - **Beads**: `federatedSearch` from `src/lib/retrieval.ts`, unchanged, the
-  same engine as `retrieval_search` (20 rows per store). It joins its rows
-  store by store, so the section asks it for its most rows (100) and shares
-  its limit across stores in turn, saying how many more beads matched; a cut
-  at the limit would show only the first stores. When every store fails, the
-  section prints one line naming why instead of "No beads matched.".
+  same engine as `retrieval_search`. It joins its rows store by store and
+  cuts the join at 100 rows, so one call over every store would show only
+  the first stores. The section asks it in groups of stores small enough
+  that every store's read fits under that cut (each store reads twice the
+  section's limit, at most 50), all groups at once, then shares its limit
+  across stores in turn and says how many more beads matched. When every
+  store fails, the section prints one line naming why instead of "No beads
+  matched.".
 - **Infinitary**: plain JSON-RPC over HTTP to the loopback gateway's
   `infinitary` group, `http://127.0.0.1:8338/v0/groups/infinitary/mcp` (the
   same upstream as `/infinitary/mcp`; no MCP client package). It calls, in

@@ -9,7 +9,16 @@
 // fails, times out or is refused prints one line naming why, and the other
 // half still answers. The Infinitary half is plain JSON-RPC over HTTP (no MCP
 // client package), the same hop infinitary-forward.ts makes.
-import { federatedSearch, formatSearchRow, RETRIEVAL_MAX_LIMIT, type RetrievalRow, type StoreError } from './retrieval'
+import {
+  federatedSearch,
+  formatSearchRow,
+  pickRetrievalStores,
+  RETRIEVAL_MAX_LIMIT,
+  RETRIEVAL_MAX_PER_STORE,
+  RETRIEVAL_MAX_STORES,
+  type RetrievalRow,
+  type StoreError,
+} from './retrieval'
 import { parseDateBounds, QueryOrderError, type DateBounds } from './query-order'
 import { assertLoopbackUpstream } from './scoped-door'
 import { infinitaryServerName, parseRpc } from './infinitary-forward'
@@ -20,9 +29,6 @@ export const SEARCH_HALF_TIMEOUT_MS = 8000
 export const SEARCH_DEFAULT_LIMIT = 10
 export const SEARCH_MAX_LIMIT = 30
 export const SEARCH_MAX_QUERY = 200
-// What retrieval_search asks each store for; the section then shares its limit across stores.
-const BEADS_PER_STORE = 20
-
 export type SearchStatus = 'open' | 'closed' | 'all'
 export type SearchSection = 'beads' | 'infinitary'
 export type InfinitaryKind = 'task' | 'card' | 'knowledge'
@@ -47,7 +53,7 @@ export interface SearchEverywhereInput {
 }
 
 /** The Beads half's search, injectable for tests; production is federatedSearch. */
-export type BeadsSearch = (query: string, opts: { status?: string; perStore: number; limit: number; bounds?: DateBounds }) => Promise<{
+export type BeadsSearch = (query: string, opts: { stores: string[]; status?: string; perStore: number; limit: number; bounds?: DateBounds }) => Promise<{
   rows: RetrievalRow[]
   errors: StoreError[]
   stores: string[]
@@ -55,6 +61,8 @@ export type BeadsSearch = (query: string, opts: { status?: string; perStore: num
 
 export interface SearchDeps {
   beadsSearch?: BeadsSearch
+  /** The bead stores the Beads half asks, in order; production is the bridge's store registry. */
+  beadsStores?: string[]
   /** Loopback MCP Jungle group endpoint for the Infinitary connector. */
   infinitaryUpstream?: string
   timeoutMs?: number
@@ -392,17 +400,34 @@ async function infinitaryHalf(q: InfinitaryQuery, upstream: string, signal: Abor
   return { parts: parts.map((p, i) => ({ ...p, rows: kept[i] })), notes }
 }
 
-// federatedSearch joins its rows store by store and then cuts, so asking it
-// for only the section's limit would let the first stores fill the section.
-// It is asked for its most rows (each store already reads its 20), and the
-// section shares its limit across stores in turn.
-async function beadsHalf(search: BeadsSearch, q: InfinitaryQuery): Promise<BeadsAnswer> {
-  const { rows, errors, stores } = await search(q.query, {
-    status: q.status === 'all' ? undefined : q.status,
-    perStore: BEADS_PER_STORE,
-    limit: RETRIEVAL_MAX_LIMIT,
-    bounds: q.bounds,
-  })
+// federatedSearch joins its rows store by store and cuts the join at
+// RETRIEVAL_MAX_LIMIT, so one call over every store lets the first stores fill
+// the cut and the later ones never reach the section. The stores are asked in
+// groups, all at once, each small enough that every store's whole read fits
+// under that cut and within the RETRIEVAL_MAX_STORES named stores
+// federatedSearch keeps; the section then shares its limit across stores in
+// turn. Each store reads twice the section's limit (at most
+// RETRIEVAL_MAX_PER_STORE), so one store can fill the section and the note
+// can still count rows left out.
+async function beadsHalf(search: BeadsSearch, q: InfinitaryQuery, registry: string[]): Promise<BeadsAnswer> {
+  const perStore = Math.min(RETRIEVAL_MAX_PER_STORE, 2 * q.limit)
+  const size = Math.min(RETRIEVAL_MAX_STORES, Math.floor(RETRIEVAL_MAX_LIMIT / perStore))
+  const groups: string[][] = []
+  for (let i = 0; i < registry.length; i += size) groups.push(registry.slice(i, i + size))
+  const answers = await Promise.all(
+    groups.map((stores) =>
+      search(q.query, {
+        stores,
+        status: q.status === 'all' ? undefined : q.status,
+        perStore,
+        limit: RETRIEVAL_MAX_LIMIT,
+        bounds: q.bounds,
+      }),
+    ),
+  )
+  const rows = answers.flatMap((a) => a.rows)
+  const errors = answers.flatMap((a) => a.errors)
+  const stores = answers.flatMap((a) => a.stores)
   // Every store failed: no row could have matched, so the section prints one
   // line naming why instead of "No beads matched." over a list of errors.
   if (stores.length && !rows.length && stores.every((s) => errors.some((e) => e.store === s))) {
@@ -459,7 +484,9 @@ export async function searchEverywhere(input: SearchEverywhereInput, deps: Searc
   const ms = deps.timeoutMs ?? SEARCH_HALF_TIMEOUT_MS
   const q: InfinitaryQuery = { query, limit, status, bounds }
   const [beads, infinitary] = await Promise.all([
-    sections.includes('beads') ? within(ms, () => beadsHalf(deps.beadsSearch ?? defaultBeadsSearch, q)) : undefined,
+    sections.includes('beads')
+      ? within(ms, () => beadsHalf(deps.beadsSearch ?? defaultBeadsSearch, q, deps.beadsStores ?? pickRetrievalStores().stores))
+      : undefined,
     sections.includes('infinitary')
       ? within(ms, (signal) => infinitaryHalf(q, deps.infinitaryUpstream ?? infinitaryUpstream(), signal))
       : undefined,

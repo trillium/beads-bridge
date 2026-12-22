@@ -19,7 +19,7 @@ import {
   searchEverywhere,
   type BeadsSearch,
 } from './search-everywhere'
-import { RETRIEVAL_MAX_LIMIT, type RetrievalRow, type StoreError } from './retrieval'
+import { RETRIEVAL_MAX_LIMIT, RETRIEVAL_MAX_PER_STORE, RETRIEVAL_MAX_STORES, type RetrievalRow, type StoreError } from './retrieval'
 
 // ── Stand-in Infinitary group endpoint ─────────────────────────────────────
 
@@ -138,19 +138,40 @@ const BEAD_ROWS: RetrievalRow[] = [
   { store: 'inbox', id: 'inbox-ne9t', title: 'Search door for Claude and Duet', status: 'open', labels: [], updatedAt: '2026-12-22T10:00:00Z' },
 ]
 
-function beads(rows: RetrievalRow[] = BEAD_ROWS, errors: StoreError[] = []): BeadsSearch & { asked: { query: string; opts: Parameters<BeadsSearch>[1] }[] } {
-  const asked: { query: string; opts: Parameters<BeadsSearch>[1] }[] = []
+const THREE_STORES = ['task', 'inbox', 'brain']
+
+type BeadsStandIn = BeadsSearch & { asked: { query: string; opts: Parameters<BeadsSearch>[1] }[]; registry: string[] }
+
+// Answers as federatedSearch does: the whole registry when no store is named,
+// else at most RETRIEVAL_MAX_STORES named stores; each store's rows up to
+// perStore, joined store by store, the join cut at limit (at most
+// RETRIEVAL_MAX_LIMIT).
+function beads(rows: RetrievalRow[] = BEAD_ROWS, errors: StoreError[] = [], registry: string[] = THREE_STORES): BeadsStandIn {
+  const asked: BeadsStandIn['asked'] = []
   const search: BeadsSearch = async (query, opts) => {
     asked.push({ query, opts })
-    return { rows, errors, stores: ['task', 'inbox', 'brain'] }
+    const stores = opts.stores?.length ? opts.stores.slice(0, RETRIEVAL_MAX_STORES) : registry
+    const perStore = Math.min(RETRIEVAL_MAX_PER_STORE, Math.max(1, opts.perStore))
+    const joined = stores.flatMap((store) => rows.filter((r) => r.store === store).slice(0, perStore))
+    return {
+      rows: joined.slice(0, Math.min(RETRIEVAL_MAX_LIMIT, Math.max(1, opts.limit))),
+      errors: errors.filter((e) => stores.includes(e.store)),
+      stores,
+    }
   }
-  return Object.assign(search, { asked })
+  return Object.assign(search, { asked, registry })
 }
 
 const NOW = Date.parse('2026-12-22T11:00:00.000Z')
 
-async function run(input: Parameters<typeof searchEverywhere>[0], s: StandIn, b: BeadsSearch = beads(), timeoutMs?: number): Promise<string> {
-  return formatSearchEverywhere(await searchEverywhere(input, { beadsSearch: b, infinitaryUpstream: s.url, now: () => NOW, timeoutMs }))
+async function run(
+  input: Parameters<typeof searchEverywhere>[0],
+  s: StandIn,
+  b: BeadsSearch & { registry?: string[] } = beads(),
+  timeoutMs?: number,
+): Promise<string> {
+  const beadsStores = b.registry ?? THREE_STORES
+  return formatSearchEverywhere(await searchEverywhere(input, { beadsSearch: b, beadsStores, infinitaryUpstream: s.url, now: () => NOW, timeoutMs }))
 }
 
 const section = (text: string, name: 'Beads' | 'Infinitary'): string[] => {
@@ -248,11 +269,42 @@ describe('search_everywhere: both halves answer', () => {
       { store: 'brain', id: 'brain-k3x9', title: 'Why the search door has its own endpoint', status: 'open', labels: [], updatedAt: touched },
     ])
     const out = await run({ query: 'search door', limit: 3 }, s, b)
-    assert.equal(b.asked[0].opts.limit, RETRIEVAL_MAX_LIMIT)
     const beadsLines = section(out, 'Beads')
     assert.equal(beadsLines[0], '## Beads (3 across 3 stores)')
     assert.deepEqual(beadsLines.filter((l) => l.startsWith('- ')).map((l) => l.split(' ')[1]), ['task-qgplz', 'inbox-ne9t', 'brain-k3x9'])
     assert.ok(beadsLines.includes('note: 3 more beads matched; raise limit (max 30) or narrow the words'), beadsLines.join('\n'))
+  })
+
+  // Seven stores that each match more than a store reads: one federatedSearch
+  // call over all of them fills its 100-row cut with the first five stores.
+  it('every store reaches the Beads section, even past federatedSearch\'s 100-row cut', async () => {
+    const s = await standIn()
+    const registry = ['applications', 'assertions', 'brain', 'inbox', 'projects', 'stories', 'task']
+    const rows = registry.flatMap((store) =>
+      Array.from({ length: 25 }, (_, i): RetrievalRow => ({
+        store,
+        id: `${store}-sd${(i + 1).toString(36)}`,
+        title: `Search door ${store} note ${i + 1}`,
+        status: 'open',
+        labels: [],
+        updatedAt: '2026-12-21T16:00:00Z',
+      })),
+    )
+    const out = await run({ query: 'search door' }, s, beads(rows, [], registry))
+    const beadsLines = section(out, 'Beads')
+    assert.equal(beadsLines[0], '## Beads (10 across 7 stores)')
+    assert.deepEqual(beadsLines.filter((l) => l.startsWith('- ')).map((l) => l.split(' ')[1]), [
+      'applications-sd1',
+      'applications-sd2',
+      'assertions-sd1',
+      'assertions-sd2',
+      'brain-sd1',
+      'brain-sd2',
+      'inbox-sd1',
+      'projects-sd1',
+      'stories-sd1',
+      'task-sd1',
+    ])
   })
 })
 

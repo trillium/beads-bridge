@@ -8,9 +8,10 @@
 # endpoint and reaches exactly the groups that name the `search` server.
 #
 # WHEN TO RUN: once after deploying a bridge that serves /search/mcp (1.14.0
-# or later), and again after a service key rotation, beside
-# ops/jungle-register-bearer.sh. Registry changes reach new MCP sessions
-# without a gateway or bridge restart (docs/jungle-gateway-refresh.md).
+# or later). After a service key rotation, ops/jungle-register-bearer.sh runs
+# it again by itself whenever the gateway holds the `search` server. Registry
+# changes reach new MCP sessions without a gateway or bridge restart
+# (docs/jungle-gateway-refresh.md).
 #
 # WHAT IT DOES: force-registers `search` with the bridge's live service key
 # (read from the 0600 key file, never printed: same handling as
