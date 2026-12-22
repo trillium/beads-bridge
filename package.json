@@ -3,7 +3,7 @@
   "version": "1.13.0",
   "description": "",
   "main": "index.js",
-  "packageManager": "pnpm@12.3.4",
+  "packageManager": "pnpm@12.9.0",
   "scripts": {
     "dev": "bun src/server.ts",
     "start": "bun src/server.ts",
