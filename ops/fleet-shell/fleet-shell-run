@@ -21,6 +21,10 @@ its process group at the limit. A request with "v": 2 names an "op":
   list    limit: jobs on this computer, newest first.
   status  job_ids, tail_bytes: state and output tail of each, for the
           fleet-wide list. It marks nothing seen.
+  fetch   path (optional), width: without path a screenshot, else that file.
+          A picture is answered as base64 data with its mime and size in
+          pixels, shrunk to width; a UTF-8 file of at most 50,000 bytes as
+          text. Nothing outside a temporary folder is written.
 
 Every v2 answer except status carries finished_jobs: jobs that went to the
 background and ended since an answer last reported them.
@@ -38,7 +42,8 @@ Jobs are folders under ~/.local/state/fleet-shell/jobs/<id>/:
   seen        present once an answer reported the job ended
 Finished jobs are removed after 7 days, oldest first past 1 GiB in total.
 """
-import errno, fcntl, json, os, re, secrets, select, selectors, shutil, signal, subprocess, sys, time
+import base64, errno, fcntl, glob, json, os, re, secrets, select, selectors, shutil, signal, subprocess, sys
+import tempfile, time
 
 KEEP = 50000
 OFF = os.path.expanduser("~/.config/fleet-shell/off")
@@ -51,6 +56,15 @@ READ_MAX = 200000
 # still without the background marker this long after it ended belongs to a
 # run whose answer never arrived (its ssh dropped): report it like any other.
 ORPHAN_S = 60
+# Base64 adds a third, which keeps a picture under the 1 MB some MCP clients
+# allow one tool answer.
+IMAGE_CAP = 700 * 1024
+# The image APIs refuse a picture with a longer side than this.
+SIDE_MAX = 8000
+FETCH_MAX = 64 * 1024 * 1024
+# grim can wait forever on a switched-off output.
+CAPTURE_S = 15
+SENDABLE = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
@@ -643,7 +657,182 @@ def op_status(req):
     return {"jobs": jobs, "missing": missing}
 
 
-OPS = {"run": op_run, "read": op_read, "list": op_list, "kill": op_kill, "status": op_status,
+# ---- fetch ---------------------------------------------------------------------
+def image_mime(head):
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head.startswith((b"II*\x00", b"MM\x00*")):
+        return "image/tiff"
+    if head[:2] == b"BM" and head[6:10] == b"\x00\x00\x00\x00":
+        return "image/bmp"
+    if head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"avif"):
+        return "image/heic"
+    return None
+
+
+def tool_path(*names):
+    for n in names:
+        found = shutil.which(n) or shutil.which(n, path="/usr/sbin:/usr/bin:/usr/local/bin:/opt/homebrew/bin")
+        if found:
+            return found
+    return None
+
+
+def quiet(argv, timeout_s=30, env=None):
+    return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout_s, env=env)
+
+
+def why(p):
+    lines = p.stderr.decode("utf-8", "replace").strip().splitlines()
+    return lines[-1][:300] if lines else "exit %d" % p.returncode
+
+
+def capture(out):
+    env = dict(os.environ)
+    if sys.platform == "darwin":
+        tool = tool_path("screencapture")
+        argv = [tool, "-x", out]
+    else:
+        tool = tool_path("grim")
+        argv = [tool, out]
+        # An ssh session has neither, though the desktop is running.
+        run_dir = env.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+        sockets = sorted(n for n in glob.glob(os.path.join(run_dir, "wayland-*")) if not n.endswith(".lock"))
+        if sockets:
+            env.setdefault("WAYLAND_DISPLAY", os.path.basename(sockets[0]))
+    if not tool:
+        raise Refuse("no screenshot tool here (screencapture on macOS, grim on Wayland)")
+    try:
+        p = quiet(argv, CAPTURE_S, env)
+    except subprocess.TimeoutExpired:
+        raise Refuse("the screenshot did not finish in %d s; the screen may be off or locked" % CAPTURE_S)
+    if p.returncode or not size_of(out):
+        hint = ("; macOS may need Screen Recording allowed for remote login (sshd) in Privacy & Security, "
+                "or the display is off") if sys.platform == "darwin" else ""
+        raise Refuse("screenshot failed: %s%s" % (why(p), hint))
+
+
+def dimensions(path):
+    if sys.platform == "darwin":
+        p = quiet([tool_path("sips"), "-g", "pixelWidth", "-g", "pixelHeight", path])
+        found = dict(re.findall(r"pixel(Width|Height): (\d+)", p.stdout.decode("utf-8", "replace")))
+        size = (found.get("Width"), found.get("Height"))
+    else:
+        magick = tool_path("magick")
+        argv = [magick, "identify"] if magick else [tool_path("identify")]
+        if not argv[0]:
+            raise Refuse("ImageMagick is not installed, so the picture cannot be resized")
+        p = quiet(argv + ["-format", "%w %h\n", path + "[0]"])
+        size = tuple((p.stdout.decode("utf-8", "replace").split() + [None, None])[:2])
+    if p.returncode or not all(size):
+        raise Refuse("could not read the picture: %s" % why(p))
+    return int(size[0]), int(size[1])
+
+
+def convert(src, out, mime, width, quality):
+    if sys.platform == "darwin":
+        argv = [tool_path("sips"), "-s", "format", mime.split("/")[1]]
+        if mime == "image/jpeg":
+            argv += ["-s", "formatOptions", str(quality)]
+        if width:
+            argv += ["--resampleWidth", str(width)]
+        argv += [src, "--out", out]
+    else:
+        argv = [tool_path("magick", "convert"), src + "[0]", "-auto-orient"]
+        if width:
+            argv += ["-resize", "%dx" % width]
+        argv += ["-quality", str(quality), out]
+    p = quiet(argv)
+    if p.returncode or not size_of(out):
+        raise Refuse("could not resize the picture: %s" % why(p))
+
+
+def fit_image(src, mime, max_width, tmp):
+    """(file, mime, (width, height), original (width, height)), within max_width and IMAGE_CAP."""
+    w, h = dimensions(src)
+    width = max(1, min(w, max_width, w * SIDE_MAX // h))
+    if width == w and mime in SENDABLE and size_of(src) <= IMAGE_CAP and h <= SIDE_MAX:
+        return src, mime, (w, h), (w, h)
+    # PNG keeps a screen's text sharp; JPEG is the fallback once that is too big.
+    tries = [("image/png", 100)] if mime == "image/png" else []
+    tries += [("image/jpeg", q) for q in (80, 60, 45)]
+    while True:
+        for out_mime, quality in tries:
+            out = os.path.join(tmp, "out." + out_mime.split("/")[1])
+            convert(src, out, out_mime, width if width < w else None, quality)
+            if size_of(out) <= IMAGE_CAP:
+                return out, out_mime, dimensions(out), (w, h)
+        if width <= 64:
+            raise Refuse("the picture stays over %d bytes even at %d pixels wide" % (IMAGE_CAP, width))
+        width = max(64, width * 3 // 4)
+        tries = [("image/jpeg", 60)]
+
+
+def fetch_text(full, path, size):
+    if size > KEEP:
+        raise Refuse("%s is %d bytes and not a picture; text is answered up to %d bytes, so read part of it "
+                     "with run (head, tail or grep)" % (path, size, KEEP))
+    with open(full, "rb") as f:
+        data = f.read(KEEP + 1)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    if text is None or "\0" in text:
+        raise Refuse("%s is %d bytes and neither a picture nor UTF-8 text" % (path, size))
+    return {"kind": "text", "bytes": len(data), "text": text}
+
+
+def fetch_image(src, width, tmp):
+    with open(src, "rb") as f:
+        mime = image_mime(f.read(16))
+    original_bytes = size_of(src)
+    out, mime, (w, h), (ow, oh) = fit_image(src, mime, width, tmp)
+    with open(out, "rb") as f:
+        data = f.read()
+    return {"kind": "image", "mime": mime, "width": w, "height": h, "bytes": len(data),
+            "original_width": ow, "original_height": oh, "original_bytes": original_bytes,
+            "data": base64.b64encode(data).decode("ascii")}
+
+
+def op_fetch(req):
+    path = req.get("path")
+    if path is not None and (not isinstance(path, str) or not path or "\0" in path or len(path) > 4096):
+        raise Refuse("path must be a file path of at most 4,096 characters")
+    width = int_arg(req, "width", 1280, 64, 4000)
+    try:
+        with tempfile.TemporaryDirectory(prefix="fleet-fetch-") as tmp:
+            src = os.path.join(tmp, "in")
+            if path is None:
+                src = os.path.join(tmp, "screen.png")
+                capture(src)
+            else:
+                full = os.path.join(os.path.expanduser("~"), os.path.expanduser(path))
+                if not os.path.isfile(full):
+                    raise Refuse("no file at %s" % path)
+                size = os.path.getsize(full)
+                with open(full, "rb") as f:
+                    head = f.read(16)
+                if not image_mime(head):
+                    return fetch_text(full, path, size)
+                if size > FETCH_MAX:
+                    raise Refuse("%s is %d bytes, over the %d a picture may be" % (path, size, FETCH_MAX))
+                # A private copy: ImageMagick reads "[...]" in a file name as a frame choice.
+                shutil.copyfile(full, src)
+            return fetch_image(src, width, tmp)
+    except OSError as e:
+        raise Refuse("could not fetch: %s" % e)
+    except subprocess.TimeoutExpired:
+        raise Refuse("resizing the picture took too long")
+
+
+OPS = {"fetch": op_fetch, "run": op_run, "read": op_read, "list": op_list, "kill": op_kill, "status": op_status,
        "wait": lambda req: op_read(req, wait_s=int_arg(req, "timeout_s", 30, 1, 45))}
 
 

@@ -4,7 +4,10 @@ The intent comes from the approved fleet shell plan (Beads brain-uqsug): a run
 that outlasts its limit keeps running and is read later by id; job_read,
 job_wait, job_kill and job_list work on it; later answers report jobs that
 ended; recent_jobs lists every computer's jobs newest first and shows a
-computer that does not answer as last known. Other local tools import run()
+computer that does not answer as last known. The fetch tool comes from the
+approved fix of the MCP usage review (Beads brain-ceet4): a screenshot or a
+picture file arrives as MCP image content, not base64 cut at 50,000 bytes, and
+a small file as text with its size. Other local tools import run()
 and read exit_code, stdout and stderr, and computers not yet updated still
 send the original request, so both stay as they were.
 
@@ -13,12 +16,17 @@ only ssh_argv is replaced, by a local python3 started with that HOME.
 
     /usr/bin/python3 -m unittest ops/fleet-shell/test_fleet_shell.py
 """
-import json, os, shutil, subprocess, sys, tempfile, time, unittest
+import base64, glob, json, os, shutil, struct, subprocess, sys, tempfile, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WRAPPER = os.path.join(HERE, "fleet-shell-run")
 sys.path.insert(0, HERE)
 import fleet_shell_mcp as f  # noqa: E402
+
+
+REPO = os.path.dirname(os.path.dirname(HERE))
+# A real 1400x900 screenshot this repository already keeps.
+SHOT = os.path.join(REPO, ".pr-evidence/bb-deploy-domain/restart-domain.png")
 
 
 def alive(pid):
@@ -42,12 +50,17 @@ class FleetShell(unittest.TestCase):
         f.LOG = os.path.join(self.root, "commands.jsonl")
         f.LEDGER = os.path.join(self.root, "jobs.jsonl")
 
+        self.path_dirs = {}
+
         def local_argv(name, comp, connect_s):
             if name not in self.homes:
                 # What ssh prints and exits with when a computer is asleep.
                 return ["/bin/sh", "-c", "echo 'ssh: connect to host 100.96.0.1 port 22: "
                         "Operation timed out' >&2; exit 255"]
-            return ["/usr/bin/env", "HOME=" + self.homes[name], "SHELL=/bin/sh", "/usr/bin/python3", WRAPPER]
+            argv = ["/usr/bin/env", "HOME=" + self.homes[name], "SHELL=/bin/sh"]
+            if name in self.path_dirs:
+                argv.append("PATH=%s:%s" % (self.path_dirs[name], os.environ["PATH"]))
+            return argv + ["/usr/bin/python3", WRAPPER]
 
         f.ssh_argv = local_argv
         self.addCleanup(self.restore)
@@ -69,6 +82,37 @@ class FleetShell(unittest.TestCase):
 
     def job(self, name, tool, **args):
         return f.call_tool(name, self.comps, tool, args)
+
+    def fetch(self, name, **args):
+        """The MCP result a client gets for one fetch call."""
+        sent = []
+        real, f.send = f.send, sent.append
+        try:
+            f.answer_call(1, name, self.comps, "fetch", args)
+        finally:
+            f.send = real
+        return sent[0]["result"]
+
+    def stand_in_screen(self, name, script):
+        """A screen capture command on name's PATH, since a test has no screen to rely on."""
+        d = os.path.join(self.root, name + "-bin")
+        os.makedirs(d)
+        tool = os.path.join(d, "screencapture" if sys.platform == "darwin" else "grim")
+        with open(tool, "w") as fh:
+            fh.write("#!/bin/sh\nfor out; do :; done\n" + script + "\n")
+        os.chmod(tool, 0o755)
+        self.path_dirs[name] = d
+
+    def picture(self, result):
+        """(metadata, bytes) of an image answer, checked to be the MCP image shape."""
+        self.assertFalse(result["isError"], result["content"][0]["text"])
+        self.assertEqual([c["type"] for c in result["content"]], ["text", "image"])
+        self.assertNotIn("structuredContent", result)
+        meta = json.loads(result["content"][0]["text"])
+        data = base64.b64decode(result["content"][1]["data"], validate=True)
+        self.assertEqual(meta["bytes"], len(data))
+        self.assertEqual(result["content"][1]["mimeType"], meta["mime"])
+        return meta, data
 
     def jobs_dir(self, name):
         return os.path.join(self.homes[name], ".local/state/fleet-shell/jobs")
@@ -195,6 +239,64 @@ class FleetShell(unittest.TestCase):
     def test_recent_jobs_leaves_out_jobs_older_than_since_hours(self):
         f.ledger_started("alpha", "20261201-000000-0000", "old", "~", "2026-12-01T00:00:00Z")
         self.assertEqual(f.recent_jobs(self.comps, {"since_hours": 24})["jobs"], [])
+
+    # -- fetch: pictures arrive as pictures -------------------------------------
+    def test_a_picture_past_50000_bytes_arrives_whole(self):
+        with open(SHOT, "rb") as fh:
+            original = fh.read()
+        self.assertGreater(len(original), 50000)
+        meta, data = self.picture(self.fetch("alpha", path=SHOT, width=1400))
+        self.assertEqual(data, original)
+        self.assertEqual((meta["mime"], meta["width"], meta["height"]), ("image/png", 1400, 900))
+
+    def test_a_wide_picture_is_shrunk_to_the_width_asked(self):
+        shutil.copy(SHOT, os.path.join(self.homes["alpha"], "shot [1].png"))
+        meta, data = self.picture(self.fetch("alpha", path="~/shot [1].png", width=700))
+        # The PNG header holds width then height at bytes 16 to 24.
+        self.assertEqual(struct.unpack(">II", data[16:24]), (700, 450))
+        self.assertEqual((meta["width"], meta["height"], meta["original_width"]), (700, 450, 1400))
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses a HEIC picture macOS ships")
+    def test_a_heic_photo_becomes_a_jpeg_under_the_size_cap(self):
+        photos = sorted(glob.glob("/System/Library/Desktop Pictures/*.heic"), key=os.path.getsize)
+        meta, data = self.picture(self.fetch("alpha", path=photos[-1], width=4000))
+        self.assertEqual(meta["mime"], "image/jpeg")
+        self.assertEqual(data[:3], b"\xff\xd8\xff")
+        self.assertLessEqual(len(data), 700 * 1024)
+
+    def test_a_screenshot_arrives_as_a_picture(self):
+        self.stand_in_screen("alpha", 'cp "%s" "$out"' % SHOT)
+        meta, data = self.picture(self.fetch("alpha"))
+        self.assertEqual((meta["source"], meta["width"], meta["original_width"]), ("screenshot", 1280, 1400))
+
+    def test_a_refused_screenshot_says_why(self):
+        # The words macOS printed to the fleet shell on five computers.
+        self.stand_in_screen("alpha", "echo 'could not create image from display' >&2; exit 1")
+        r = self.fetch("alpha")
+        self.assertTrue(r["isError"])
+        self.assertIn("alpha: screenshot failed: could not create image from display", r["content"][0]["text"])
+
+    # -- fetch: other files -----------------------------------------------------
+    def test_a_small_file_arrives_as_text_with_its_size(self):
+        path = os.path.join(REPO, "package.json")
+        with open(path, "rb") as fh:
+            original = fh.read()
+        r = self.fetch("alpha", path=path)
+        self.assertEqual(r["structuredContent"]["text"].encode(), original)
+        self.assertEqual(r["structuredContent"]["bytes"], len(original))
+
+    def test_a_file_too_big_for_text_is_refused_with_its_size(self):
+        path = os.path.join(REPO, "src/routes/mcp.ts")
+        r = self.fetch("alpha", path=path)
+        self.assertTrue(r["isError"])
+        self.assertIn("is %d bytes" % os.path.getsize(path), r["content"][0]["text"])
+
+    def test_a_computer_with_an_older_wrapper_is_named(self):
+        # What the original and the background-job wrappers answer a fetch.
+        for answer in ({"refused": "bad request: 'command'"}, {"v": 2, "refused": "unknown op fetch"}):
+            f.ssh_argv = lambda *_a, line=json.dumps(answer): ["/usr/bin/printf", "%s\\n", line]
+            r = self.fetch("alpha", path=SHOT)
+            self.assertIn("predates fetch", r["content"][0]["text"])
 
     # -- housekeeping ---------------------------------------------------------------
     def test_finished_jobs_older_than_seven_days_are_removed(self):

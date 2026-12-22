@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Fleet shell: a stdio MCP server for one computer, or the fleet-wide job list.
 
-    fleet_shell_mcp.py --computer <name>   run, job_read, job_wait, job_kill, job_list
+    fleet_shell_mcp.py --computer <name>   run, fetch, job_read, job_wait, job_kill, job_list
     fleet_shell_mcp.py --computer all      recent_jobs across every computer
 
 Reads computers.json beside it. Each call runs the forced-command wrapper
@@ -23,7 +23,7 @@ LEDGER = os.path.join(HERE, "jobs.jsonl")
 LOG_MAX = 10 * 1024 * 1024
 KEEP = 50000
 PROTOCOL = "2025-03-26"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 STATUS_WAIT_S = 10
 OLD_WRAPPER = ("this computer's fleet-shell-run predates background jobs, so a run past its "
                "limit is killed there and job tools are unavailable")
@@ -305,6 +305,50 @@ def job_op(name, comp, op, args):
     return res
 
 
+def fetch(name, comp, args):
+    """A screenshot or a file; a picture comes back under "image" as (mime, base64)."""
+    path, width = args.get("path"), args.get("width", 1280)
+    if path is not None and (not isinstance(path, str) or not path or len(path) > 4096):
+        raise ValueError("path must be a file path of at most 4,096 characters")
+    if isinstance(width, bool) or not isinstance(width, int) or not 64 <= width <= 4000:
+        raise ValueError("width must be an integer from 64 to 4000")
+    req = {"v": 2, "op": "fetch", "width": width}
+    if path is not None:
+        req["path"] = path
+    entry = {"time": now_iso(), "computer": name, "command": mask("[fetch %s]" % (path or "screenshot")),
+             "cwd": "", "timeout_s": 45, "op": "fetch"}
+    t0 = time.time()
+    try:
+        r = ssh(name, comp, req, 45)
+    except (NoAnswer, Unreachable) as e:
+        entry.update(exit_code=None, timed_out=isinstance(e, NoAnswer),
+                     duration_ms=int((time.time() - t0) * 1000), refusal=str(e)[:200])
+        log(entry)
+        raise
+    entry.update(duration_ms=int((time.time() - t0) * 1000), exit_code=None, timed_out=False,
+                 stdout_bytes=r.get("bytes"), refusal=str(r.get("refused"))[:200] if "refused" in r else None)
+    log(entry)
+    refused = str(r.get("refused") or "")
+    if refused == "off":
+        raise refusal_error(name, r)
+    # Older wrappers refuse the request: the original one for its missing command.
+    if "v" not in r or refused == "unknown op fetch":
+        raise RuntimeError("%s: this computer's fleet-shell-run predates fetch; install the new one there" % name)
+    if refused:
+        raise RuntimeError("%s: %s" % (name, refused))
+    finished = notices(name, r)
+    res = {"computer": name, "source": path or "screenshot", "bytes": r.get("bytes")}
+    if r.get("kind") == "image":
+        res.update({k: r.get(k) for k in ("mime", "width", "height", "original_width", "original_height",
+                                          "original_bytes")})
+        res["image"] = (r.get("mime"), r.get("data"))
+    else:
+        res["text"] = r.get("text")
+    if finished:
+        res["finished_jobs"] = finished
+    return res
+
+
 def recent_jobs(comps, args):
     limit = args.get("limit", 20)
     since = args.get("since_hours", 24)
@@ -445,6 +489,17 @@ def tool_defs(name, comps):
                "background": {"type": "boolean", "default": False,
                               "description": "Start it as a background job and answer at once."}},
               required=("command",), destructive=True),
+        _tool("fetch",
+              "See the screen of %s, or get a picture or small file from it. Without path, takes a "
+              "screenshot. With the path of a picture (PNG, JPEG, GIF, WebP, HEIC, TIFF or BMP), answers "
+              "that picture. Pictures come back as image content, shrunk to at most width pixels wide: "
+              "use this instead of printing base64 through run. A UTF-8 file of up to 50,000 bytes comes "
+              "back as text with its size. Never fetch a file that holds secrets." % name,
+              {"path": {"type": "string", "minLength": 1, "maxLength": 4096,
+                        "description": "File to fetch, absolute or from the home folder. Omit for a screenshot."},
+               "width": {"type": "integer", "minimum": 64, "maximum": 4000, "default": 1280,
+                         "description": "Widest the picture may be, in pixels; it is never enlarged."}},
+              read_only=True),
         _tool("job_read",
               "Read a background job's output on %s (stdout and stderr merged, in order) from byte offset. "
               "A negative offset reads that many bytes from the end. Answers text, next_offset (pass it "
@@ -478,6 +533,8 @@ def call_tool(name, comps, tool, args):
         return recent_jobs(comps, args)
     if tool == "run":
         return run(name, comps[name], args)
+    if tool == "fetch":
+        return fetch(name, comps[name], args)
     return job_op(name, comps[name], tool[4:], args)
 
 
@@ -497,9 +554,14 @@ def answer_call(mid, name, comps, tool, args):
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "content": [{"type": "text", "text": str(e)}], "isError": True}})
         return
-    send({"jsonrpc": "2.0", "id": mid, "result": {
-        "content": [{"type": "text", "text": json.dumps(res)}], "structuredContent": res,
-        "isError": False}})
+    image = res.pop("image", None)
+    result = {"content": [{"type": "text", "text": json.dumps(res)}], "isError": False}
+    if image:
+        # No structuredContent beside a picture: some clients then show only that and drop the content.
+        result["content"].append({"type": "image", "mimeType": image[0], "data": image[1]})
+    else:
+        result["structuredContent"] = res
+    send({"jsonrpc": "2.0", "id": mid, "result": result})
 
 
 def handle(msg, name, comps, calls):
