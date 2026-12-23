@@ -17,6 +17,11 @@
   `/m2mini0/mcp` is dropped without a replacement: it never had a public
   route. Every connector signs in again once, through Pomerium; deploy this
   release only after that (cutover order in docs/pomerium-door.md).
+- The tailnet hop sends MCP Jungle its own address as `Host`; Jungle answered
+  403 "invalid Host header" to the forwarded one on every door.
+  docs/pomerium-door.md now says to turn off the GitHub OAuth app's expiring
+  user tokens, which would sign every connector out 8 hours after sign-in, and
+  describes moving connectors one at a time on a second address.
 
 ## 1.14.0
 

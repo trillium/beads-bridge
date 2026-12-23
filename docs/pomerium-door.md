@@ -87,6 +87,12 @@ host. ChatGPT, Grok and Gemini register themselves (dynamic client
 registration is turned on). Claude names itself by a client metadata URL, so
 its domain is listed in `MCP_CLIENT_ID_DOMAINS`.
 
+Turn off **Expire user access tokens** in the GitHub OAuth app's settings.
+Every 10 minutes Pomerium reads each signed-in person's GitHub profile with
+the GitHub token it stored at sign-in, and it deletes the sign-in when GitHub
+refuses that token. Pomerium's GitHub provider never renews a GitHub token, so
+with expiring tokens every connector is signed out 8 hours after it signed in.
+
 Connector tokens live in Pomerium's file store (`DATABROKER_DIR`) and are
 sealed with a key derived from `SHARED_SECRET`. They survive a restart or a
 crash as long as both stay the same. A new `SHARED_SECRET` signs every
@@ -100,7 +106,8 @@ request only when it comes from the public server's tailnet address and
 carries the hop key. It answers 403 to anyone else and 404 to any path that is
 not a door. Before passing a request to Jungle it drops `Authorization`,
 `Cookie`, the hop key and Pomerium's identity header, so nothing from the
-connector reaches Jungle.
+connector reaches Jungle. It also sends Jungle's own address as `Host`:
+MCP Jungle answers 403 "invalid Host header" to any other.
 
 ## Installing
 
@@ -109,9 +116,12 @@ switches, and the bridge loses its OAuth only after every connector has signed
 in again through Pomerium.
 
 1. Add a DNS A record for the sign-in host pointing at the public server.
-2. Create the GitHub OAuth app with the callback above.
+2. Create the GitHub OAuth app with the callback above, and turn off
+   Expire user access tokens (see Sign-in).
 3. On the public server, install Pomerium from its apt repository
-   (https://www.pomerium.com/docs/deploy/core), copy the filled env file to
+   (https://www.pomerium.com/docs/deploy/core) or from the `.deb` on its
+   GitHub release page, checked against that release's checksums file. The
+   package neither enables nor starts the service. Copy the filled env file to
    `/etc/pomerium/pomerium.env` (root, 0600), install the drop-in as
    `/etc/systemd/system/pomerium.service.d/override.conf`, and create
    `DATABROKER_DIR` owned by the `pomerium` user.
@@ -120,13 +130,22 @@ in again through Pomerium.
 5. On the Jungle machine, run the hop beside the old proxy on its own port
    with `hop.caddy` and `hop-key.caddy`.
 6. On the public server, replace the MCP host's Caddy site with
-   `public.caddy` and reload Caddy.
+   `public.caddy` and reload Caddy. A `caddy validate` run as root creates the
+   site's new log files owned by root; give them to the `caddy` user first,
+   or the reload fails and Caddy keeps its old config.
 7. Re-add each connector (ChatGPT, Claude, Grok, Gemini, Duet) and run one
    tool call through it.
 8. Deploy the bridge at 2.0.0, then retire the old proxy hop.
 
 To undo before step 8, put the old Caddy site back and reload; the old hop is
 still running. After step 8, also redeploy the bridge's previous release.
+
+To move connectors one at a time instead, give Pomerium a new `MCP_HOST` with
+its own DNS record, and in step 6 add `public.caddy` as new sites beside the
+old one. Both addresses then work: the old one through the bridge's sign-in
+and the old hop, the new one through Pomerium. Move one connector, check it,
+move the rest, and only then do step 8 and remove the old site. Removing the
+new sites and stopping Pomerium undoes it at any point before step 8.
 
 ## Licence and usage reports
 
