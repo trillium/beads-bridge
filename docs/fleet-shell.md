@@ -29,6 +29,15 @@ Per computer (`shell-<name>`):
   and the answer gives `job_id`, `output` (stdout and stderr merged, so far)
   and `next_offset`. `background: true` answers at once. Each call starts a
   fresh login shell, so `cd` never carries over: pass `cwd`.
+- `fetch(path, width=1280)`: without `path`, a screenshot (`screencapture`
+  on macOS, the main display; `grim` on Wayland, every output). With the path
+  of a PNG, JPEG, GIF, WebP, HEIC, TIFF or BMP file, that picture. A picture
+  comes back as MCP image content, at most `width` pixels wide (never
+  enlarged) and 700 KiB, converted with `sips` or ImageMagick when needed
+  (an animation that needs converting keeps one frame), with a text block
+  giving its size in pixels and bytes. A UTF-8 file of up to 50,000 bytes
+  comes back as `text` with `bytes`; a larger or binary file is refused with
+  its size.
 - `job_read(job_id, offset=0, max_bytes=50000)`: output from a byte offset (a
   negative offset counts from the end); answers `text`, `next_offset`, `more`,
   `done`, `state`, `exit_code`.
@@ -50,6 +59,10 @@ Fleet-wide (`fleet-jobs`):
   400 bytes of output. A computer that does not answer shows its jobs as last
   known, marked `unreachable`. Only commands that went to the background
   through the fleet shell are listed.
+
+macOS refuses a screenshot taken over ssh until Screen Recording is allowed
+for remote login on that Mac (Privacy & Security); `fetch` then answers with
+macOS's "could not create image from display". Fetching files needs nothing.
 
 `run(name, comp, args)` is also imported as a Python module by other local
 tools (the versions panel), so its signature and its done-in-time answer
@@ -85,8 +98,8 @@ end (same masking and 10 MB rotation as `commands.jsonl`).
 `"v"` is the original protocol and keeps its original behavior exactly (the
 command is killed at its limit), so a computer still on the old wrapper and a
 controller still on the old server both keep working during a rollout. A
-request with `"v": 2` names an `op`: `run`, `read`, `wait`, `kill`, `list` or
-`status`. The server always sends `"v": 2`; an old wrapper ignores the extra
+request with `"v": 2` names an `op`: `run`, `fetch`, `read`, `wait`, `kill`,
+`list` or `status`. The server always sends `"v": 2`; an old wrapper ignores the extra
 fields and answers a run the old way, which the server passes on with a note,
 and refuses job ops, which the server reports as an older wrapper.
 
