@@ -115,6 +115,14 @@ and one SQL statement gives every comment count so zero-comment beads skip
    token without `_`, `%` or `\` the port uses `LOCATE(tok, LOWER(col)) > 0`,
    the same rows in less than half the time over description and comment
    text; a token holding one of those keeps `LIKE`, where it is a wildcard.
+   **Search status.** With a bare `status = ?` Dolt reads the
+   `(status, updated_at)` index instead of the store's id range, so every
+   store's statement fetches the text of all beads with that status in the
+   database, once per store. Dolt accepts `FORCE INDEX`/`IGNORE INDEX` and
+   ignores them, so a search compares `CONCAT(status, '')`: the same rows from
+   the id range. Lists keep the bare column, because the index is the faster
+   plan for a rare status such as `in_progress`. Checked with `EXPLAIN PLAN` on
+   Dolt 2.4.1 and 2.8.0.
 4. **Not ported (still bd, batched where possible):** `bd history`
    (`retrieval_activity` history lines), `attachClaimedDetail`, the text
    routes `GET /:store`, `GET /:id`, `/next`, `/action/next` (`bd()` execSync in
@@ -131,7 +139,7 @@ and one SQL statement gives every comment count so zero-comment beads skip
 - Unit (fixtures, no DB): `src/lib/sql.test.ts` (read-only guard rejects every
   non-SELECT, config, flag, fallback, `sqlQueryAll` order, pool cap and stop on
   failure), `src/lib/sql-beads.test.ts` (filter
-  building binds all user text, LOCATE vs LIKE per search token, `namespaceSql`,
+  building binds all user text, LOCATE vs LIKE per search token, status in a search vs a list, `namespaceSql`,
   ranking, `splitShow`, `unionAll`, BFS with
   prefetch, partial-id resolution (unique / ambiguous / none / exact-hash) and the
   double listing of a resolved mention, `runListQuery` fallback with an unreachable DB),
@@ -151,7 +159,7 @@ and one SQL statement gives every comment count so zero-comment beads skip
 ```sh
 ops/sql-parity/run.sh bench.ts bundle                     # beads_bundle N=10, N=40
 ops/sql-parity/run.sh bench.ts retrieval                  # search/activity/claimed, default sweep
-ops/sql-parity/run.sh bench.ts search ['q'…]              # all-store search; exit 1 on a difference or a fallback
+ops/sql-parity/run.sh bench.ts search [status=open] ['q'…] # all-store search; exit 1 on a difference or a fallback
 RUNS=2 ops/sql-parity/run.sh bench.ts snapshot project-nuj9 status-1l1
 ops/sql-parity/run.sh bench.ts connections brain-se7t task-1rk93
 ops/sql-parity/run.sh list.ts                             # runListQuery vs bd, 69 filter shapes
@@ -193,6 +201,21 @@ pulls every match. Median of 3, output byte-identical to bd in every run.
 
 A one-letter query (`e`, every open bead: 16047 rows, 10.8 MB of text from
 brain) answers by SQL in 0.8 to 1.1 s.
+
+Searches with a status, over 50147 issues (19698 open, 30336 closed, 95
+`in_progress`). Before is one run of the SQL sweep with a bare `status = ?`;
+bd and after are the median of 3 from `bench.ts search`, byte-identical in
+every run, with the reader one network hop from the database.
+
+| Query | Status | bd | SQL before | SQL after |
+|---|---|---|---|---|
+| `store guard` | open | 4511 ms | 13710 ms | 869 ms |
+| `bridge` | open | 4141 ms | 12843 ms | 546 ms |
+| `beads-bridge` (id-like) | open | 15544 ms | not timed | 424 ms |
+| `store guard` | closed | 5155 ms | 13636 ms | 753 ms |
+
+A rare status costs more than before, because the id range is read whole:
+`store guard` with `in_progress` went from 125 ms to about 500 ms.
 
 Earlier measurements, from the first SQL port:
 

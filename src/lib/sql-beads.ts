@@ -258,7 +258,15 @@ function buildWhere(f: BeadFilter, t: Tables): { sql: string[]; args: SqlParam[]
   if (f.titleContains) { sql.push('LOWER(title) LIKE ?'); args.push(`%${f.titleContains.toLowerCase()}%`) }
   if (f.descContains) { sql.push('LOWER(description) LIKE ?'); args.push(`%${f.descContains.toLowerCase()}%`) }
   if (f.notesContains) { sql.push('LOWER(notes) LIKE ?'); args.push(`%${f.notesContains.toLowerCase()}%`) }
-  if (f.status) { sql.push('status = ?'); args.push(f.status) }
+  if (f.status) {
+    // A bare `status = ?` makes Dolt read the (status, updated_at) index instead
+    // of the store's id range, so each store's search statement fetches the text
+    // of every bead with that status in the whole database. Dolt ignores index
+    // hints; CONCAT hides the column from the planner and matches the same rows.
+    // A list keeps the index: for a rare status it is the faster plan.
+    sql.push(f.query ? "CONCAT(status, '') = ?" : 'status = ?')
+    args.push(f.status)
+  }
   if (f.excludeStatus?.length) {
     sql.push(`status NOT IN (${f.excludeStatus.map(() => '?').join(',')})`)
     args.push(...f.excludeStatus)
