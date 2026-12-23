@@ -73,6 +73,16 @@ describe('buildWhere', () => {
     assert.equal((w.sql[0].match(/\?/g) ?? []).length, w.args.length)
   })
 
+  // Intent: an all-store search with a status answers as fast as one without.
+  // Dolt plans a bare `status = ?` on the status index and then reads every
+  // store's beads once per store.
+  it('a search hides status from the status index; a list leaves it indexable', () => {
+    const search = _internal.buildWhere({ query: 'bridge', status: 'open' }, T)
+    assert.equal(search.sql[1], "CONCAT(status, '') = ?")
+    assert.equal(search.args.at(-1), 'open')
+    assert.deepEqual(_internal.buildWhere({ status: 'open' }, T), { sql: ['status = ?'], args: ['open'] })
+  })
+
   it('updatedAfter is an exclusive bound', () => {
     assert.deepEqual(_internal.buildWhere({ updatedAfter: '2026-10-16 01:02:03' }, T), { sql: ['updated_at > ?'], args: ['2026-10-16 01:02:03'] })
   })
