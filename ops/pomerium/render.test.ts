@@ -97,6 +97,19 @@ describe('ops/pomerium/render.py', () => {
     expect(r.read('hop-key.caddy')).toContain('remote_ip 100.64.0.20\n')
   })
 
+  // Found at the first live install: MCP Jungle refused the hop's forwarded
+  // Host with 403 "invalid Host header", so no door reached a tool.
+  test('the tailnet hop gives MCP Jungle its own address as Host on every door', () => {
+    const r = render(baseEnv())
+    expect(r.code).toBe(0)
+    const blocks = r.read('hop.caddy').split(/\n\t\thandle (?=\/)/).slice(1)
+    expect(blocks.map((b) => b.split(' ')[0]).sort()).toEqual(Object.keys(DOORS).sort())
+    for (const block of blocks) {
+      const proxy = block.slice(block.indexOf('reverse_proxy'), block.indexOf('\n\t\t\t}'))
+      expect(proxy).toContain('\n\t\t\t\theader_up Host {upstream_hostport}\n')
+    }
+  })
+
   test('the public MCP host sends only the doors and the OAuth endpoints to Pomerium', () => {
     const r = render(baseEnv())
     expect(r.code).toBe(0)
