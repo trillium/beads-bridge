@@ -1,13 +1,19 @@
-import { describe, expect, test } from 'bun:test'
+// Gateway tool count from the API, compared with live (1.8.2, PR #54).
+// Unit tests: bun test src/lib/gateway-tools.test.ts
+// node:test + __dirname (not bun:test/import.meta/Bun) so `tsc --noEmit` under
+// type:commonjs checks this file like every other test in src.
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const HELPER = join(import.meta.dir, '../../ops/gateway-tools.py')
+const HELPER = join(__dirname, '..', '..', 'ops', 'gateway-tools.py')
 const dir = mkdtempSync(join(tmpdir(), 'gw-tools-'))
 
 function run(args: string[]) {
-  return Bun.spawnSync(['python3', HELPER, ...args])
+  return spawnSync('python3', [HELPER, ...args], { encoding: 'utf8' })
 }
 function fixture(name: string, body: unknown): string {
   const p = join(dir, name)
@@ -22,24 +28,24 @@ const tools = [
 ]
 
 describe('ops/gateway-tools.py', () => {
-  test('names: enabled only, prefix stripped, sorted', () => {
+  it('names: enabled only, prefix stripped, sorted', () => {
     const r = run(['names', fixture('a.json', tools)])
-    expect(r.exitCode).toBe(0)
-    expect(r.stdout.toString().trim().split('\n')).toEqual(['bead_show', 'whoami'])
+    assert.equal(r.status, 0)
+    assert.deepEqual(r.stdout.trim().split('\n'), ['bead_show', 'whoami'])
   })
-  test('report: match exits 0', () => {
+  it('report: match exits 0', () => {
     const r = run(['report', fixture('b.json', tools), '2'])
-    expect(r.exitCode).toBe(0)
-    expect(r.stdout.toString().trim()).toBe('beads-bridge tools via gateway: 2 (live 2)')
+    assert.equal(r.status, 0)
+    assert.equal(r.stdout.trim(), 'beads-bridge tools via gateway: 2 (live 2)')
   })
-  test('report: short register exits 1', () => {
+  it('report: short register exits 1', () => {
     const r = run(['report', fixture('c.json', { tools }), '46'])
-    expect(r.exitCode).toBe(1)
-    expect(r.stdout.toString().trim()).toBe('beads-bridge tools via gateway: 2 (live 46)')
+    assert.equal(r.status, 1)
+    assert.equal(r.stdout.trim(), 'beads-bridge tools via gateway: 2 (live 46)')
   })
-  test('unparseable reply exits 2', () => {
+  it('unparseable reply exits 2', () => {
     const p = join(dir, 'bad.json')
     writeFileSync(p, 'not json')
-    expect(run(['report', p, '1']).exitCode).toBe(2)
+    assert.equal(run(['report', p, '1']).status, 2)
   })
 })
