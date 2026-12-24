@@ -236,3 +236,39 @@ Earlier measurements, from the first SQL port:
 | Event-loop stall during `retrieval_snapshot` task-1rk93 | 365 ms gap, 26.3 s total | 11 ms gap, 2.35 s total |
 
 Output was byte-identical in every run (rendered text and JSON).
+
+## Access denied for a SQL user (mini0 incident, 2026-12)
+
+Symptom: `server.err.log` fills with
+`[sql-fallback] <tool>: Access denied for user '<name>' — using bd subprocess path`
+and every bead read spawns `bd`. Dolt grants are per user **and** source host,
+so a user that works through the tailnet address can be refused on
+`127.0.0.1` (the connection then arrives as `<user>@localhost`, which can carry a
+different password). On mini0 the bridge `.env` named `brain_app` with a stale
+password on `127.0.0.1`.
+
+Fix pattern (what was done on mini0): do not reuse the bd write user for the
+reader. Create a dedicated SELECT-only user for the host the bridge connects
+from, and point `.env` at the Dolt server's tailnet address:
+
+```sql
+CREATE USER 'bridge_ro_mini0'@'100.84.99.99' IDENTIFIED BY '<generated>';
+GRANT SELECT ON brain_unified.* TO 'bridge_ro_mini0'@'100.84.99.99';
+```
+
+```
+BEADS_BRIDGE_SQL_HOST=100.84.99.99
+BEADS_BRIDGE_SQL_USER=bridge_ro_mini0
+BEADS_BRIDGE_SQL_PASSWORD=<from a 0600 file; never on a command line>
+```
+
+Run the SQL from a file on stdin (`dolt sql < file`), not with `-q`, so the
+password never appears in a process listing. Verify the user can `SELECT` and
+that `CREATE TABLE` is refused with error 1142. Then restart the bridge
+(`kill` its pid; launchd `KeepAlive` brings it back) and confirm no new
+`Access denied` lines.
+
+Known limit after the login works: a multi-token `retrieval_search` over every
+store is one `UNION ALL` of per-store scans (issues, wisps, comments) that Dolt
+runs serially; broad queries can exceed `BEADS_BRIDGE_SQL_TIMEOUT_MS` (10 s) or
+the `RANK_CAP` and still fall back to bd. That is a query-shape cost, not a login problem.
