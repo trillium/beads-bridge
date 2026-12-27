@@ -7,7 +7,11 @@ ended; recent_jobs lists every computer's jobs newest first and shows a
 computer that does not answer as last known. The fetch tool comes from the
 approved fix of the MCP usage review (Beads brain-ceet4): a screenshot or a
 picture file arrives as MCP image content, not base64 cut at 50,000 bytes, and
-a small file as text with its size. Other local tools import run()
+a small file as text with its size. The call log comes from the approved plan
+of a tool-call log for the shell Jungle (Beads brain-vutu5): the door script
+stamps each tools/call with its door and a call id, the fleet shell writes one
+masked line per call, never output, and recent_calls reads those lines back.
+Other local tools import run()
 and read exit_code, stdout and stderr, and computers not yet updated still
 send the original request, so both stay as they were.
 
@@ -16,7 +20,7 @@ only ssh_argv is replaced, by a local python3 started with that HOME.
 
     /usr/bin/python3 -m unittest ops/fleet-shell/test_fleet_shell.py
 """
-import base64, glob, json, os, shutil, struct, subprocess, sys, tempfile, time, unittest
+import base64, glob, http.server, json, os, shutil, struct, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WRAPPER = os.path.join(HERE, "fleet-shell-run")
@@ -46,8 +50,9 @@ class FleetShell(unittest.TestCase):
             self.homes[name] = os.path.join(self.root, name)
             os.makedirs(self.homes[name])
         self.comps = {n: {"host": "127.0.0.1", "user": n} for n in ("alpha", "beta", "gamma")}
-        self._saved = (f.ssh_argv, f.LOG, f.LEDGER)
+        self._saved = (f.ssh_argv, f.LOG, f.LEDGER, f.TOOL_LOG)
         f.LOG = os.path.join(self.root, "commands.jsonl")
+        f.TOOL_LOG = os.path.join(self.root, "tool-calls.jsonl")
         f.LEDGER = os.path.join(self.root, "jobs.jsonl")
 
         self.path_dirs = {}
@@ -66,7 +71,7 @@ class FleetShell(unittest.TestCase):
         self.addCleanup(self.restore)
 
     def restore(self):
-        f.ssh_argv, f.LOG, f.LEDGER = self._saved
+        f.ssh_argv, f.LOG, f.LEDGER, f.TOOL_LOG = self._saved
         for home in self.homes.values():
             jobs = os.path.join(home, ".local/state/fleet-shell/jobs")
             for jid in os.listdir(jobs) if os.path.isdir(jobs) else []:
@@ -319,6 +324,127 @@ class FleetShell(unittest.TestCase):
         s = self.job("alpha", "job_read", job_id=r["job_id"])
         self.assertEqual((s["state"], s["done"]), ("lost", True))
 
+    # -- the call log ----------------------------------------------------------
+    def call(self, name, tool, meta=None, **args):
+        """The MCP result of one call through answer_call, as a client gets it."""
+        sent = []
+        real, f.send = f.send, sent.append
+        try:
+            f.answer_call(1, name, self.comps, tool, args, meta)
+        finally:
+            f.send = real
+        return sent[0]["result"]
+
+    def logged(self):
+        with open(f.TOOL_LOG) as fh:
+            return [json.loads(line) for line in fh]
+
+    STAMP = {"fleet-shell/door": "mini0-ssh", "fleet-shell/call_id": "20261226T200000Z-ab12"}
+
+    def test_a_stamped_run_writes_one_line_with_door_call_id_and_masked_command(self):
+        self.call("alpha", "run", self.STAMP, command="echo hi # SECRET_TOKEN=hunter2hunter2", cwd="/tmp")
+        (line,) = self.logged()
+        self.assertEqual((line["door"], line["call_id"], line["computer"], line["tool"]),
+                         ("mini0-ssh", "20261226T200000Z-ab12", "alpha", "run"))
+        self.assertEqual((line["command"], line["cwd"], line["exit_code"], line["timed_out"]),
+                         ("echo hi # SECRET_TOKEN=***", "/tmp", 0, False))
+        self.assertEqual(oct(os.stat(f.TOOL_LOG).st_mode & 0o777), "0o600")
+
+    def test_a_call_without_a_stamp_is_logged_as_direct(self):
+        self.call("alpha", "run", command="true")
+        (line,) = self.logged()
+        self.assertEqual((line["door"], line["call_id"]), ("direct", None))
+
+    def test_the_line_holds_the_command_cut_at_300_characters_and_never_the_output(self):
+        self.call("alpha", "run", self.STAMP, command="echo OUTPUT-MARKER-1 " + "x " * 400)
+        (line,) = self.logged()
+        self.assertEqual(len(line["command"]), 300)
+        self.assertNotIn("OUTPUT-MARKER-1 \n", json.dumps(line))
+        self.assertFalse({"stdout", "stderr", "output"} & set(line))
+
+    def test_a_background_run_and_a_job_read_log_their_job_id(self):
+        r = json.loads(self.call("alpha", "run", self.STAMP, command="sleep 20", background=True)["content"][0]["text"])
+        self.call("alpha", "job_read", self.STAMP, job_id=r["job_id"])
+        started, read = self.logged()
+        self.assertEqual((started["background"], started["job_id"]), (True, r["job_id"]))
+        self.assertEqual((read["tool"], read["job_id"]), ("job_read", r["job_id"]))
+
+    def test_a_failed_call_logs_its_error_and_a_fetch_its_path(self):
+        self.call("gamma", "run", self.STAMP, command="true")
+        self.call("alpha", "fetch", self.STAMP, path="/nonexistent/file.png")
+        failed, fetched = self.logged()
+        self.assertIn("did not answer ssh", failed["error"])
+        self.assertEqual(fetched["path"], "/nonexistent/file.png")
+
+    def test_an_unwritable_log_leaves_the_answer_unchanged(self):
+        f.TOOL_LOG = os.path.join(self.root, "no-such-folder", "tool-calls.jsonl")
+        r = self.call("alpha", "run", self.STAMP, command="echo fine")
+        self.assertFalse(r["isError"])
+        self.assertEqual(json.loads(r["content"][0]["text"])["stdout"], "fine\n")
+
+    def test_the_log_rotates_at_10_mb_and_keeps_four_old_files(self):
+        with open(f.TOOL_LOG, "w") as fh:
+            fh.write("x" * (f.LOG_MAX + 1))
+        for i in range(1, 5):
+            with open("%s.%d" % (f.TOOL_LOG, i), "w") as fh:
+                fh.write("old%d" % i)
+        self.call("alpha", "run", self.STAMP, command="true")
+        self.assertEqual(len(self.logged()), 1)
+        self.assertEqual(os.path.getsize(f.TOOL_LOG + ".1"), f.LOG_MAX + 1)
+        self.assertEqual([open("%s.%d" % (f.TOOL_LOG, i)).read() for i in (2, 3, 4)], ["old1", "old2", "old3"])
+        self.assertFalse(os.path.exists(f.TOOL_LOG + ".5"))
+
+    def write_calls(self, rows):
+        with open(f.TOOL_LOG, "w") as fh:
+            for minutes_ago, door, computer, tool in rows:
+                t = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes_ago * 60))
+                fh.write(json.dumps({"time": t, "call_id": "c", "door": door, "computer": computer,
+                                     "tool": tool, "command": "cmd " + t}) + "\n")
+
+    def recent(self, **args):
+        r = self.call("all", "recent_calls", **args)
+        self.assertFalse(r["isError"], r["content"][0]["text"])
+        # Each earlier recent_calls is itself a logged call on computer "all"; these tests read the rest.
+        return dict(r["structuredContent"], calls=[c for c in r["structuredContent"]["calls"] if c["computer"] != "all"])
+
+    def test_recent_calls_is_itself_logged_with_its_filters(self):
+        self.call("all", "recent_calls", self.STAMP, door="mini0-ssh", limit=5)
+        (line,) = self.logged()
+        self.assertEqual((line["tool"], line["computer"], line["filters"]),
+                         ("recent_calls", "all", {"door": "mini0-ssh", "limit": 5}))
+
+    def test_recent_calls_answers_oldest_first_within_the_window(self):
+        self.write_calls([(30, "mini0-ssh", "alpha", "run"), (300, "mini0-ssh", "alpha", "run"),
+                          (10, "infinitary-app", "beta", "fetch")])
+        r = self.recent()
+        self.assertEqual([c["tool"] for c in r["calls"]], ["run", "fetch"])
+        self.assertIn("infinitary-app beta fetch", r["lines"][-1])
+        self.assertEqual(len(self.recent(since_minutes=400)["calls"]), 3)
+
+    def test_recent_calls_filters_by_door_and_computer_and_keeps_the_newest_limit(self):
+        self.write_calls([(50, "mini0-ssh", "alpha", "run"), (40, "infinitary-app", "alpha", "run"),
+                          (30, "mini0-ssh", "beta", "run"), (20, "mini0-ssh", "alpha", "job_read")])
+        self.assertEqual([c["tool"] for c in self.recent(door="mini0-ssh", computer="alpha")["calls"]],
+                         ["run", "job_read"])
+        self.assertEqual([c["door"] for c in self.recent(door="infinitary-app")["calls"]], ["infinitary-app"])
+        self.assertEqual([c["tool"] for c in self.recent(computer="alpha", limit=1)["calls"]], ["job_read"])
+
+    def test_recent_calls_refuses_out_of_range_arguments(self):
+        for bad in ({"since_minutes": 10081}, {"limit": 501}, {"door": "elsewhere"}, {"computer": "nowhere"}):
+            self.assertTrue(self.call("all", "recent_calls", **bad)["isError"], bad)
+
+    def test_a_planted_secret_in_a_command_is_masked_in_the_line_and_in_recent_calls(self):
+        secret = "sk-planted0123456789ABCDEFGHIJKL"
+        self.call("alpha", "run", self.STAMP, command="curl -H 'Authorization: Bearer %s' http://x.test" % secret)
+        self.assertNotIn(secret, open(f.TOOL_LOG).read())
+        self.assertNotIn(secret, json.dumps(self.recent()))
+
+    def test_recent_calls_is_listed_read_only_on_fleet_jobs_only(self):
+        tools = {t["name"]: t for t in f.tool_defs("all", self.comps)}
+        self.assertTrue(tools["recent_calls"]["annotations"]["readOnlyHint"])
+        self.assertIn("start of a session", tools["recent_calls"]["description"])
+        self.assertNotIn("recent_calls", [t["name"] for t in f.tool_defs("alpha", self.comps)])
+
 
 def f_read(path):
     try:
@@ -326,6 +452,77 @@ def f_read(path):
             return json.load(fh)
     except (OSError, ValueError):
         return None
+
+
+class Door(unittest.TestCase):
+    """The real jungle_stdio.py against a stand-in HTTP Jungle."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="fleet-door-test-")
+        self.addCleanup(shutil.rmtree, self.home, True)
+        os.makedirs(os.path.join(self.home, ".config/fleet-shell"))
+        os.makedirs(os.path.join(self.home, ".local/share/fleet-shell"))
+        for n in ("mini0-gateway.token", "infinitary.token"):
+            with open(os.path.join(self.home, ".config/fleet-shell", n), "w") as fh:
+                fh.write("tok-" + n)
+        self.bodies = []
+        bodies = self.bodies
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                bodies.append(body)
+                out = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": {"isError": False}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.shutdown)
+
+    def through_door(self, messages, ssh):
+        env = {"HOME": self.home, "PATH": os.environ["PATH"],
+               "FLEET_SHELL_JUNGLE": "http://127.0.0.1:%d/mcp" % self.srv.server_address[1]}
+        if ssh:
+            env["SSH_CONNECTION"] = "100.64.0.1 5000 100.64.0.2 22"
+        p = subprocess.run(["/usr/bin/python3", os.path.join(HERE, "jungle_stdio.py")], env=env, timeout=30,
+                           input="".join(json.dumps(m) + "\n" for m in messages).encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(os.path.join(self.home, ".local/share/fleet-shell/calls.jsonl")) as fh:
+            return [json.loads(line) for line in fh]
+
+    INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+
+    def test_each_door_stamps_its_name_and_a_call_id_and_keeps_the_callers_meta(self):
+        for ssh, door in ((True, "mini0-ssh"), (False, "infinitary-app")):
+            del self.bodies[:]
+            call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": "run", "arguments": {"command": "true"},
+                               "_meta": {"progressToken": "p1", "fleet-shell/door": "forged"}}}
+            lines = self.through_door([self.INIT, call], ssh)
+            sent = [b for b in self.bodies if b["method"] == "tools/call"][0]["params"]
+            self.assertEqual(sent["_meta"]["fleet-shell/door"], door)
+            self.assertEqual(sent["_meta"]["progressToken"], "p1")
+            self.assertRegex(sent["_meta"]["fleet-shell/call_id"], r"^\d{8}T\d{6}Z-[0-9a-f]{4}$")
+            self.assertEqual(sent["arguments"], {"command": "true"})
+            self.assertEqual((lines[-1]["door"], lines[-1]["call_id"]), (door, sent["_meta"]["fleet-shell/call_id"]))
+            os.remove(os.path.join(self.home, ".local/share/fleet-shell/calls.jsonl"))
+
+    def test_other_messages_pass_without_a_stamp_and_calls_get_distinct_ids(self):
+        calls = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "run"}} for i in (2, 3)]
+        self.through_door([self.INIT, {"jsonrpc": "2.0", "id": 9, "method": "tools/list"}] + calls, True)
+        self.assertNotIn("_meta", [b for b in self.bodies if b["method"] == "initialize"][0].get("params", {}))
+        self.assertNotIn("params", [b for b in self.bodies if b["method"] == "tools/list"][0])
+        ids = [b["params"]["_meta"]["fleet-shell/call_id"] for b in self.bodies if b["method"] == "tools/call"]
+        self.assertEqual(len(set(ids)), 2)
 
 
 if __name__ == "__main__":

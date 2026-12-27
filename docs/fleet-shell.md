@@ -7,12 +7,13 @@ outside this repository:
 | Piece | Runs on | Installed at |
 | --- | --- | --- |
 | `fleet_shell_mcp.py` | the controller | `~/.local/share/fleet-shell/` (beside `computers.json`, `known_hosts`, `commands.jsonl`, `jobs.jsonl`) |
+| `jungle_stdio.py` | the controller | `~/.local/share/fleet-shell/` (beside `calls.jsonl`, `tool-calls.jsonl`); the door script |
 | `fleet-shell-run` | every computer, the controller included | `~/.local/bin/fleet-shell-run`, the forced command of the fleet-shell ssh key |
 
 On the controller a separate MCP Jungle (loopback port 8342, enterprise mode)
 registers one stdio server per computer, `shell-<name>`
 (`fleet_shell_mcp.py --computer <name>`), plus `fleet-jobs`
-(`fleet_shell_mcp.py --computer all`). Its one client, `infinitary`, reaches
+(`fleet_shell_mcp.py --computer all`). Its clients, `infinitary` and `mini0-gateway`, reach
 it through `jungle_stdio.py`; the bridge host's gateway reaches that as its
 stdio server `fleet-shell`, which the `duet` group includes, so Claude Duet
 sees the tools as `fleet-shell__shell-<name>__run` and so on behind
@@ -60,6 +61,11 @@ Fleet-wide (`fleet-jobs`):
   known, marked `unreachable`. Only commands that went to the background
   through the fleet shell are listed.
 
+- `recent_calls(since_minutes=120 up to 10080, door, computer, limit=100 up to 500)`:
+  reads the call log (below) and answers oldest to newest, as rows and one
+  text line per call. Its description tells a session to call it at its start,
+  or after switching accounts, to see recent shell work.
+
 macOS refuses a screenshot taken over ssh until Screen Recording is allowed
 for remote login on that Mac (Privacy & Security); `fetch` then answers with
 macOS's "could not create image from display". Fetching files needs nothing.
@@ -103,6 +109,30 @@ request with `"v": 2` names an `op`: `run`, `fetch`, `read`, `wait`, `kill`,
 fields and answers a run the old way, which the server passes on with a note,
 and refuses job ops, which the server reports as an older wrapper.
 
+## Call log
+
+`jungle_stdio.py` is the door script: it bridges stdio MCP to the shell Jungle
+(loopback 8342) with the token of its door. Infinitary's app starts it
+directly (door `infinitary-app`); the bridge host's gateway runs it over ssh
+(door `mini0-ssh`, chosen by `SSH_CONNECTION`; Claude and Duet share it, so the
+log names the door, not the Claude account). It stamps each `tools/call` with
+`params._meta["fleet-shell/door"]` and `["fleet-shell/call_id"]` (UTC stamp
+plus 4 hex), keeps the caller's other `_meta`, and writes the `call_id` into
+its `calls.jsonl` line. MCP Jungle 0.4.6 passes `_meta` to the stdio server
+unchanged.
+
+`fleet_shell_mcp.py` appends one line per call to `tool-calls.jsonl` (0600,
+beside `commands.jsonl`) once the answer is sent: `time` (call start, UTC),
+`call_id`, `door` (`direct` when no stamp arrived, such as an admin call that
+skips the door), `computer`, `tool`, `duration_ms`; the subject (`run`: the
+`mask()`ed command cut at 300 characters, `cwd`, `background`; `fetch`: `path`
+or `screenshot`; job tools: `job_id`; `recent_jobs` and `recent_calls`: their
+filters); and the result (`exit_code`, `timed_out`, `job_id`, or a masked
+`error`). Output, stderr and picture data are never written. The file rotates
+at 10 MB to `.1` through `.4`. A failed write goes to stderr and never changes
+an answer. `commands.jsonl` and `calls.jsonl` are unchanged, and the versions
+panel's direct `run()` writes no call line.
+
 ## Install, update and roll back
 
 Copy `ops/fleet-shell/` to the computer and run, there:
@@ -110,6 +140,7 @@ Copy `ops/fleet-shell/` to the computer and run, there:
 ```sh
 sh install.sh wrapper          # every computer
 sh install.sh server           # the controller only
+sh install.sh door             # the controller only: jungle_stdio.py
 sh install.sh restore wrapper  # puts back the newest backup install.sh made
 ```
 
