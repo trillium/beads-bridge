@@ -350,16 +350,32 @@ class FleetShell(unittest.TestCase):
                          ("echo hi # SECRET_TOKEN=***", "/tmp", 0, False))
         self.assertEqual(oct(os.stat(f.TOOL_LOG).st_mode & 0o777), "0o600")
 
+    def test_handle_hands_a_tools_call_meta_to_the_log(self):
+        calls = []
+        sent = []
+        real, f.send = f.send, sent.append
+        try:
+            f.handle({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                      "params": {"name": "run", "arguments": {"command": "true"}, "_meta": self.STAMP}},
+                     "alpha", self.comps, calls)
+            for t in calls:
+                t.join(30)
+        finally:
+            f.send = real
+        (line,) = self.logged()
+        self.assertEqual((line["door"], line["call_id"]), ("mini0-ssh", "20261226T200000Z-ab12"))
+
     def test_a_call_without_a_stamp_is_logged_as_direct(self):
         self.call("alpha", "run", command="true")
         (line,) = self.logged()
         self.assertEqual((line["door"], line["call_id"]), ("direct", None))
 
     def test_the_line_holds_the_command_cut_at_300_characters_and_never_the_output(self):
-        self.call("alpha", "run", self.STAMP, command="echo OUTPUT-MARKER-1 " + "x " * 400)
+        r = self.call("alpha", "run", self.STAMP, command="printf 'OUT-%s' MARKER; : " + "x " * 400)
+        self.assertEqual(json.loads(r["content"][0]["text"])["stdout"], "OUT-MARKER")
         (line,) = self.logged()
         self.assertEqual(len(line["command"]), 300)
-        self.assertNotIn("OUTPUT-MARKER-1 \n", json.dumps(line))
+        self.assertNotIn("OUT-MARKER", json.dumps(line))
         self.assertFalse({"stdout", "stderr", "output"} & set(line))
 
     def test_a_background_run_and_a_job_read_log_their_job_id(self):

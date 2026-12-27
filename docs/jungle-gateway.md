@@ -233,7 +233,7 @@ group holds now.
   with `mcpjungle update group -c <file>`; `mcpjungle get group duet` lists
   the servers it holds now. Its `fleet-shell` server is the fleet shell
   (`docs/fleet-shell.md`): per computer `run` and background-job tools, plus
-  the fleet-wide `recent_jobs`.
+  the fleet-wide `recent_jobs` and `recent_calls`.
 - **m2mini0.** The `m2mini0` group (`m2mini0-shell`, stdio over ssh into
   m2mini0's own loopback Jungle) still exists on the gateway, but no public
   door leads to it: its bridge door never had a public route and 2.0.0

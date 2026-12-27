@@ -153,7 +153,7 @@ only new connections):
 1. On the controller, `register --force -c <conf>` each changed `shell-<name>`
    on port 8342 (`export` writes the current confs), and `register` a new
    server such as `fleet-jobs` the same way. A new server also has to be added
-   to the `infinitary` client's allow list.
+   to the allow list of both clients, `infinitary` and `mini0-gateway`.
 2. On the bridge host's gateway (port 8338), `register --force -c` the
    `fleet-shell` server with its exported conf; the `duet` group keeps it.
 3. Check `curl -s 'http://127.0.0.1:8338/api/v0/tools?server=fleet-shell'`

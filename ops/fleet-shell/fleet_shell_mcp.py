@@ -45,20 +45,8 @@ def mask(s):
     return s[:2000]
 
 
-def append_jsonl(path, entry):
-    try:
-        if os.path.exists(path) and os.path.getsize(path) > LOG_MAX:
-            os.replace(path, path + ".1")
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        with os.fdopen(fd, "a") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            f.write(json.dumps(entry) + "\n")
-    except Exception as e:
-        sys.stderr.write("log failed: %s\n" % e)
-
-
-def append_rotating(path, entry, keep):
-    """append_jsonl, but a full file becomes path.1 and older ones shift up to path.<keep>."""
+def append_jsonl(path, entry, keep=1):
+    """Append one line; a file past LOG_MAX becomes path.1 and older ones shift up to path.<keep>."""
     try:
         if os.path.exists(path) and os.path.getsize(path) > LOG_MAX:
             for i in range(keep - 1, 0, -1):
@@ -70,7 +58,7 @@ def append_rotating(path, entry, keep):
             fcntl.flock(f, fcntl.LOCK_EX)
             f.write(json.dumps(entry) + "\n")
     except Exception as e:
-        sys.stderr.write("tool log failed: %s\n" % e)
+        sys.stderr.write("log failed: %s\n" % e)
 
 
 def log(entry):
@@ -508,7 +496,7 @@ def log_tool_call(name, tool, args, meta, started, res, error):
                  "duration_ms": int((time.time() - started) * 1000)}
         entry.update(call_subject(tool, args))
         entry.update(call_result(res, error))
-        append_rotating(TOOL_LOG, entry, TOOL_LOG_KEEP)
+        append_jsonl(TOOL_LOG, entry, TOOL_LOG_KEEP)
     except Exception as e:
         sys.stderr.write("tool log failed: %s\n" % e)
 
