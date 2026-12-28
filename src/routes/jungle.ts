@@ -24,6 +24,7 @@ import { jungleResource, lookupAccess } from '../lib/oauth'
 import { withCredentialDiagnosis } from '../lib/auth-diagnosis'
 import { withCompatRequest } from '../lib/mcp-compat'
 import { withTelemetry } from '../lib/mcp-telemetry'
+import { doorFetch } from '../event-tap/door'
 
 export const mountOrder = -19
 export const jungleRouter = Router()
@@ -58,7 +59,7 @@ const proxyHandler = async (fetchReq: globalThis.Request): Promise<globalThis.Re
   }
   // Undici streams the upstream body; the express sender below pumps it
   // chunk-by-chunk so SSE GET streams stay live.
-  return fetch(JUNGLE_UPSTREAM, init)
+  return doorFetch(JUNGLE_UPSTREAM, init)
 }
 
 // Bearer gate: same OAuth server as /mcp, distinct audience. withMcpAuth

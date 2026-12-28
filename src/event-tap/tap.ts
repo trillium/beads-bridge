@@ -39,13 +39,20 @@ export function otlpLog(s: Seen, endedAt: number): unknown {
   const str = (key: string, v: string) => ({ key, value: { stringValue: v } })
   const int = (key: string, v: number) => ({ key, value: { intValue: String(v) } })
   const computer = /^fleet-shell__shell-([a-z0-9]+)__/.exec(s.call.tool)?.[1]
-  // Only names the listener's on-disk allow list already keeps.
+  const input = keptInput(s.call.tool, s.call.args)
+  const callId = randomUUID()
+  // Only names the listener's on-disk allow list already keeps. The fleet_shell
+  // and process ones are what its tool-event readers show as a row.
   const attributes = [
     str('event.name', 'mcp_call'),
+    str('fleet_shell.tool', s.call.tool),
+    str('fleet_shell.call_id', callId),
+    ...(computer ? [str('fleet_shell.computer', computer)] : []),
+    ...(s.ok === null ? [] : [int('process.exit.code', s.ok ? 0 : 1)]),
     str('event.timestamp', new Date(s.started).toISOString()),
     str('tool_name', s.call.tool),
-    str('tool_use_id', randomUUID()),
-    str('tool_input', keptInput(s.call.tool, s.call.args)),
+    str('tool_use_id', callId),
+    str('tool_input', input),
     str('source', s.door),
     str('decision_type', s.tag.how),
     int('duration_ms', endedAt - s.started),
@@ -61,7 +68,7 @@ export function otlpLog(s: Seen, endedAt: number): unknown {
       {
         resource: { attributes: [str('service.name', 'mcp-tap'), str('host.name', hostname())] },
         scopeLogs: [
-          { scope: { name: 'event-tap' }, logRecords: [{ timeUnixNano: `${s.started}000000`, attributes }] },
+          { scope: { name: 'event-tap' }, logRecords: [{ timeUnixNano: `${s.started}000000`, body: { stringValue: `${s.door}: ${input}` }, attributes }] },
         ],
       },
     ],
