@@ -39,6 +39,7 @@ import { lookupAccess, type TokenRec } from './oauth'
 import { withCredentialDiagnosis } from './auth-diagnosis'
 import { withCompatRequest } from './mcp-compat'
 import { withTelemetry } from './mcp-telemetry'
+import { doorFetch } from '../event-tap/door'
 
 /** A token record as the gate sees it: the stored record plus its own key. */
 export type ScopedTokenRecord = TokenRec & { token: string }
@@ -101,7 +102,7 @@ export function createScopedDoor(spec: ScopedDoorSpec): ScopedDoor {
     }
     // Undici streams the upstream body; the express sender below pumps it
     // chunk-by-chunk so SSE GET streams stay live.
-    return fetch(spec.upstream, init)
+    return doorFetch(spec.upstream, init)
   }
 
   // Bearer gate: same OAuth server as /mcp, distinct audience. withMcpAuth
