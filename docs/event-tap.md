@@ -51,12 +51,17 @@ record also carries the door and arguments as its body, and `fleet_shell.tool`,
 characters. For messages to agents (Infinitary `talk_to_first_mate`,
 `chat_send`, `reply`) it keeps up to 4,000, so what was said is on record.
 
-`decision_type` says how the task was chosen:
+`decision_type` says whether the call named its task:
 
-- `named`: the call's arguments held a task key or bead id.
-- `carried`: taken from the same session's last named call, within 30 minutes.
-  A guess: one session can cover many asks.
-- `loose`: none.
+- `named`: the call's arguments held a task key or bead id, and
+  `infinitary.task.key` is that.
+- `loose`: it named none, and no `infinitary.task.key` is sent.
+
+The tap never copies an earlier call's task onto a later one. One session covers
+many asks, so a copied key was often wrong and read like a real one. A view that
+wants to guess can work it out from `session.id` and the named calls before,
+and should not count a standing notes bead as the work in hand. Records made
+before this change may say `carried`: treat that key as a guess.
 
 The listener's disk copy keeps only an allow list of attribute names. The tap
 uses names already on it.

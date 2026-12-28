@@ -4,7 +4,7 @@
 // and a listener that is down only loses reports.
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
-import { createTagger, keptInput, replyOk, toolCalls, type Call, type Tag } from './event'
+import { keptInput, replyOk, tagOf, toolCalls, type Call, type Tag } from './event'
 
 export type TapOptions = {
   upstream: string // http://host:port of MCP Jungle
@@ -82,7 +82,6 @@ export function otlpLog(s: Seen, endedAt: number): unknown {
  */
 export function createReportingFetch(opts: Omit<TapOptions, 'upstream'>) {
   const send = opts.fetch ?? fetch
-  const tagger = createTagger()
   let sending = 0
   let lost = 0
 
@@ -177,7 +176,7 @@ export function createReportingFetch(opts: Omit<TapOptions, 'upstream'>) {
     const door = doorOf(new URL(url).pathname)
     const waiting: Seen[] = calls.map((call) => ({
       call,
-      tag: tagger(session, call.args),
+      tag: tagOf(call.args),
       session,
       door,
       started: Date.now(),
