@@ -11,6 +11,7 @@ import {
   isSemver,
   onMainEndpoint,
 } from './capabilities'
+import { ambiguousStoreError, resolveStoreName, unknownStoreError } from './store-aliases'
 
 // Agent-facing contract (task-lwckw / task-hdiyo). Keep the whole
 // description, with the version tag appended, under 1200 characters.
@@ -19,6 +20,7 @@ export const START_SESSION_DESCRIPTION_BASE =
   'Call this first, automatically, whenever the human greets you, says let\'s get started, begins with "I\'m working on…", or starts work that may depend on durable context; they never need to name MCP or this tool. ' +
   'It is idempotent, cheap and read-only: call it again after compaction, summarization, a handoff, or whenever you are not certain it ran in the current context. ' +
   'If substantive conversation already began without it, call it now and reconcile with what it returns before continuing. ' +
+  'Optional store runs that Beads store\'s own `prime` and appends its saved memory and rules (Claude Duet sessions pass "duet"); no store is primed without it. ' +
   'Optional client_capabilities_version (X.Y.Z, the bridge version your tool schema was loaded at) adds what changed since.'
 
 // One short paragraph, same rule, for clients that load instructions from
@@ -95,4 +97,34 @@ export function formatCapabilitiesSummary(opts: {
     lines.push(`refresh_required: ${d.refreshRequired ? 'yes' : 'no'}`)
   }
   return lines.join('\n')
+}
+
+// Store memory at session start: `<store> prime` for the store the caller
+// names, and only that one. There is no default and no fallback, because each
+// store has its own rules (a Duet session must never get Brain's).
+export const STORE_PRIME_MAX_MEMORY_CHARS = 30000
+
+export async function storePrimeBlock(
+  requested: string,
+  run: (store: string, args: string[], timeoutMs: number) => Promise<string>,
+): Promise<string> {
+  const none = 'No store was primed.'
+  const r = resolveStoreName(requested)
+  if (r.kind === 'unknown') return `store prime: not loaded. ${unknownStoreError(requested)}. ${none}`
+  if (r.kind === 'ambiguous') return `store prime: not loaded. ${ambiguousStoreError(requested, r.candidates)}. ${none}`
+  const store = r.store
+  let text: string
+  try {
+    text = await run(store, ['prime', '--max-memory-chars', String(STORE_PRIME_MAX_MEMORY_CHARS)], 15000)
+  } catch (e) {
+    const why = e instanceof Error ? e.message.split('\n')[0] : String(e)
+    return `store prime: \`${store} prime\` failed: ${why}. ${none}`
+  }
+  if (!text) return `store prime: \`${store} prime\` returned nothing.`
+  return [
+    `## store prime: ${store} (output of \`${store} prime\`)`,
+    `Where the text below says \`bd\`, use \`${store}\`: a bare \`bd\` reaches a different store.`,
+    ``,
+    text,
+  ].join('\n')
 }
