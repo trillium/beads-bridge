@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { createTagger, keptInput, replyOk, taskNamed, toolCalls } from './event'
+import { keptInput, replyOk, tagOf, taskNamed, toolCalls } from './event'
 import { createTap, doorOf } from './tap'
 
 // Bun's server, typed by hand: the project carries no Bun types.
@@ -80,6 +80,15 @@ describe('tap', () => {
     assert.ok(Number(reports[0].tool_result_size_bytes) > 400_000)
   })
 
+  test('an untagged call does not take the last one\'s task', async () => {
+    const { post, reports } = rig(() => new Response(reply({})))
+    await post(call('beads-bridge__bead_show', { id: 'duet-u4r' }))
+    await post(call('fleet-shell__shell-mini1__run', { command: 'ls' }))
+    has(reports[0], { 'infinitary.task.key': 'duet-u4r', decision_type: 'named' })
+    has(reports[1], { decision_type: 'loose' })
+    assert.equal(reports[1]['infinitary.task.key'], undefined)
+  })
+
   test('other requests are not reported', async () => {
     const { post, reports } = rig(() => new Response('{}'))
     await post(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }))
@@ -131,15 +140,9 @@ describe('tap', () => {
 })
 
 describe('events', () => {
-  test('task tag: named, then carried within the session, else loose', () => {
-    let t = 0
-    const tag = createTagger(() => t)
-    assert.deepEqual(tag('a', { words: 'hi' }), { task: null, how: 'loose' })
-    assert.deepEqual(tag('a', { task: 'BEB-42' }), { task: 'BEB-42', how: 'named' })
-    assert.deepEqual(tag('a', { command: 'ls' }), { task: 'BEB-42', how: 'carried' })
-    assert.deepEqual(tag('b', {}), { task: null, how: 'loose' })
-    t = 31 * 60 * 1000
-    assert.deepEqual(tag('a', {}), { task: null, how: 'loose' })
+  test('a call that names no task gets none, whatever came before it', () => {
+    assert.deepEqual(tagOf({ task: 'BEB-42' }), { task: 'BEB-42', how: 'named' })
+    assert.deepEqual(tagOf({ command: 'ls' }), { task: null, how: 'loose' })
   })
 
   test('only task keys and bead ids count as a named task', () => {

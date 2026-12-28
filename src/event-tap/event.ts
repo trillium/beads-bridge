@@ -12,15 +12,13 @@ export const MESSAGE_TOOLS = new Set([
 const ARG_CHARS = 300
 const WORDS_CHARS = 4000
 const INPUT_CHARS = 8000
-const CARRY_MS = 30 * 60 * 1000
-const MAX_SESSIONS = 500
 
 const TASK_ARGS = ['task', 'task_key', 'key', 'bead', 'bead_id', 'id']
 // A task key (BEB-42) or a bead id (brain-1s5xp).
 const TASK_REF = /^(?:[A-Z]{2,10}-\d{1,7}|[a-z]+(?:_[a-z]+)*-(?=[a-z]*\d)[a-z0-9]{3,8}(?:\.\d+)*)$/
 
-/** How the event got its task: the call named it, the session's last one, or none. */
-export type Tag = { task: string | null; how: 'named' | 'carried' | 'loose' }
+/** Whether the call itself named a task. One that did not gets none. */
+export type Tag = { task: string | null; how: 'named' | 'loose' }
 
 export function taskNamed(args: unknown): string | null {
   if (typeof args !== 'object' || args === null) return null
@@ -31,21 +29,14 @@ export function taskNamed(args: unknown): string | null {
   return null
 }
 
-/** Remembers each session's last named task, for calls that name none. */
-export function createTagger(now: () => number = Date.now) {
-  const last = new Map<string, { task: string; at: number }>()
-  return (sessionId: string | null, args: unknown): Tag => {
-    const named = taskNamed(args)
-    const at = now()
-    const seen = sessionId ? last.get(sessionId) : undefined
-    const task = named ?? (seen && at - seen.at <= CARRY_MS ? seen.task : null)
-    if (sessionId && task) {
-      last.delete(sessionId) // re-insert: the map's order is the eviction order
-      last.set(sessionId, { task, at })
-      if (last.size > MAX_SESSIONS) last.delete(last.keys().next().value as string)
-    }
-    return { task, how: named ? 'named' : task ? 'carried' : 'loose' }
-  }
+/**
+ * Only what this call says. An earlier call's task is not copied on: one session
+ * covers many asks, and a copied key reads like a real one. A view that wants to
+ * guess can, from session.id and the named calls before it.
+ */
+export function tagOf(args: unknown): Tag {
+  const task = taskNamed(args)
+  return { task, how: task ? 'named' : 'loose' }
 }
 
 function cut(v: unknown, max: number): unknown {
