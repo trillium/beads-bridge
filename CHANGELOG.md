@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.0
+
+- **Both sign-in paths work until the move to Pomerium is finished.** The
+  bridge serves its own OAuth server, tailnet QR approval and connector doors
+  again, as it did before 2.0.0. Pomerium stays as it is, on its own host,
+  going through the tailnet hop to MCP Jungle. 2.0.0's removal is withdrawn
+  until every connector has moved and the owner says to retire the old path
+  (docs/pomerium-door.md).
+
 ## Unreleased
 
 - **Event tap** (`bun run event-tap`, docs/event-tap.md): a loopback

@@ -11,6 +11,7 @@ import { isWebAgent } from './agent-detect'
 import { accessGate } from './lib/access-gate'
 import { recordHit } from './routes/activity'
 import { trackAction, shutdownAnalytics } from './lib/analytics'
+import { startTailnetApprovalListener } from './lib/tailnet-approval'
 
 const app = express()
 
@@ -42,10 +43,11 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next()
 })
 
-// Access gate (see ./lib/access-gate.ts): service-key credential on
-// every data/action route; /mcp passes to its own loopback service-key
-// check. Direct tailnet/local pass exactly as before. Addresses and
-// User-Agent are routing hints only, never authentication.
+// Access gate (see ./lib/access-gate.ts): OAuth/bearer credential on
+// every data/action route; only OAuth discovery/authorization/token and
+// the bearer-gated /mcp + /jungle/mcp connector paths stay public.
+// Direct tailnet/local pass exactly as before. Addresses and User-Agent
+// are routing hints only, never authentication.
 app.use(accessGate)
 
 // File-based routing: src/routes/*.ts auto-mounts (see load-routes.ts).
@@ -70,6 +72,7 @@ async function start() {
     console.log(`  local:   http://localhost:${PORT}`)
     console.log(`  tailnet: http://${TAILNET_IP}:${PORT}`)
     console.log(`  funnel:  ${BASE} (public; use this in ChatGPT blurbs)`)
+    startTailnetApprovalListener()
   })
 }
 

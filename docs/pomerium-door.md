@@ -1,6 +1,6 @@
 # Pomerium as the MCP door
 
-Since 2.0.0 the bridge serves no OAuth and no connector doors. Pomerium
+Pomerium
 (https://www.pomerium.com, Core 0.34.4) signs connectors in and checks a
 policy on every MCP request, and the doors lead straight to the MCP Jungle
 gateway. The bridge stays one server inside Jungle, reached on loopback with
@@ -16,6 +16,13 @@ public server: Caddy (TLS) ──► Pomerium (sign-in, per-route policy)
 Jungle machine: hop (Caddy) ──► MCP Jungle 127.0.0.1:8338 /v0/groups/<g>/mcp
                                    └─► beads-bridge 127.0.0.1:3737 /mcp (service key)
 ```
+
+## Both paths run for now
+
+Since 2.2.0 the bridge serves its own sign-in and doors again (2.0.0 had
+removed them). The old host goes through the bridge's sign-in and the new host
+goes through Pomerium. Do not remove the old path (step 8 below) until every
+connector has moved and the owner says so.
 
 ## Files
 
@@ -135,7 +142,8 @@ in again through Pomerium.
    or the reload fails and Caddy keeps its old config.
 7. Re-add each connector (ChatGPT, Claude, Grok, Gemini, Duet) and run one
    tool call through it.
-8. Deploy the bridge at 2.0.0, then retire the old proxy hop.
+8. When the owner says so, ship a release that removes the bridge's sign-in
+   and doors (as 2.0.0 did), then retire the old proxy hop.
 
 To undo before step 8, put the old Caddy site back and reload; the old hop is
 still running. After step 8, also redeploy the bridge's previous release.
