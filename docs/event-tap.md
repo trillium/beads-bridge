@@ -21,6 +21,12 @@ that is down or slow only loses reports.
 | `EVENT_TAP_OTLP_URL` | unset | the listener's `/v1/logs`; unset reports nothing |
 | `EVENT_TAP_TOKEN_FILE` | unset | the listener's sender token |
 
+## The bridge's own doors
+
+While the doors also live in the bridge, they report from inside it: set
+`EVENT_TAP_OTLP_URL` and `EVENT_TAP_TOKEN_FILE` in the bridge's `.env` and
+restart. No tap process is needed, and unsetting the URL turns it off.
+
 ## Turning it on
 
 Run `bun run event-tap`, then point the Pomerium hop at it:
