@@ -7,6 +7,14 @@
   every connector door to an OpenTelemetry listener, tagged with the session
   and, where known, the task. Off until a door's upstream points at it.
 
+## 2.1.0
+
+- **`start_session` can load one store's memory and rules.** New optional
+  input `store`: the answer ends with the output of that store's own
+  `<store> prime`. Claude Duet sessions pass `duet`. Without `store` nothing
+  is primed, and a wrong or broken store is reported, never swapped for
+  another. Memory entries are capped at 30000 characters.
+
 ## 2.0.0
 
 - **Breaking: connector sign-in and the connector doors move to Pomerium.**
