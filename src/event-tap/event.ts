@@ -20,11 +20,17 @@ const TASK_REF = /^(?:[A-Z]{2,10}-\d{1,7}|[a-z]+(?:_[a-z]+)*-(?=[a-z]*\d)[a-z0-9
 /** Whether the call itself named a task. One that did not gets none. */
 export type Tag = { task: string | null; how: 'named' | 'loose' }
 
-export function taskNamed(args: unknown): string | null {
+// Some bead ids are letters only (duet-aqt), which reads like any hyphenated
+// word. The `id` of a beads tool is a bead id, so there it counts.
+const BEAD_TOOL = /^beads-bridge__bead_/
+const BEAD_ID = /^[a-z]+(?:_[a-z]+)*-[a-z0-9]{3,8}(?:\.\d+)*$/
+
+export function taskNamed(args: unknown, tool = ''): string | null {
   if (typeof args !== 'object' || args === null) return null
   for (const name of TASK_ARGS) {
     const v = (args as Record<string, unknown>)[name]
-    if (typeof v === 'string' && TASK_REF.test(v)) return v
+    if (typeof v !== 'string') continue
+    if (TASK_REF.test(v) || (name === 'id' && BEAD_TOOL.test(tool) && BEAD_ID.test(v))) return v
   }
   return null
 }
@@ -34,8 +40,8 @@ export function taskNamed(args: unknown): string | null {
  * covers many asks, and a copied key reads like a real one. A view that wants to
  * guess can, from session.id and the named calls before it.
  */
-export function tagOf(args: unknown): Tag {
-  const task = taskNamed(args)
+export function tagOf(args: unknown, tool = ''): Tag {
+  const task = taskNamed(args, tool)
   return { task, how: task ? 'named' : 'loose' }
 }
 

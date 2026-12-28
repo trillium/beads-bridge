@@ -176,7 +176,7 @@ export function createReportingFetch(opts: Omit<TapOptions, 'upstream'>) {
     const door = doorOf(new URL(url).pathname)
     const waiting: Seen[] = calls.map((call) => ({
       call,
-      tag: tagOf(call.args),
+      tag: tagOf(call.args, call.tool),
       session,
       door,
       started: Date.now(),
