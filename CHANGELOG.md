@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Event tap** (`bun run event-tap`, docs/event-tap.md): a loopback
+  pass-through in front of MCP Jungle that reports each `tools/call` from
+  every connector door to an OpenTelemetry listener, tagged with the session
+  and, where known, the task. Off until a door's upstream points at it.
+
 ## 2.1.0
 
 - **`start_session` can load one store's memory and rules.** New optional
