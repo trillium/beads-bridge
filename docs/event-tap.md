@@ -36,6 +36,11 @@ doors down, so run it under a supervisor.
 `infinitary.computer` for fleet shell calls, `infinitary.task.key` and
 `decision_type`. Replies themselves are never sent.
 
+So that a tool-event reader can show a row without knowing about the tap, the
+record also carries the door and arguments as its body, and `fleet_shell.tool`,
+`fleet_shell.call_id`, `fleet_shell.computer` and `process.exit.code` (0 ok,
+1 failed).
+
 `tool_input` has secrets hidden (`src/lib/redact.ts`) and each text cut at 300
 characters. For messages to agents (Infinitary `talk_to_first_mate`,
 `chat_send`, `reply`) it keeps up to 4,000, so what was said is on record.

@@ -57,6 +57,9 @@ describe('tap', () => {
       source: 'duet',
       success: 'true',
       'infinitary.computer': 'mini1',
+      'fleet_shell.tool': 'fleet-shell__shell-mini1__run',
+      'fleet_shell.computer': 'mini1',
+      'process.exit.code': '0',
       decision_type: 'loose',
     })
   })
