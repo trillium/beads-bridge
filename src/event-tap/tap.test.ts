@@ -150,6 +150,8 @@ describe('events', () => {
     assert.equal(taskNamed({ key: 'DOTF-259' }), 'DOTF-259')
     assert.equal(taskNamed({ id: 'claude-code' }), null)
     assert.equal(taskNamed({ key: 'Enter' }), null)
+    assert.equal(taskNamed({ id: 'duet-aqt' }, 'beads-bridge__bead_show'), 'duet-aqt')
+    assert.equal(taskNamed({ id: 'duet-aqt' }, 'x__y'), null)
   })
 
   test('secrets are hidden, words to agents are kept longer than other text', () => {

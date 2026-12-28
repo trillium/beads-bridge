@@ -54,7 +54,8 @@ characters. For messages to agents (Infinitary `talk_to_first_mate`,
 `decision_type` says whether the call named its task:
 
 - `named`: the call's arguments held a task key or bead id, and
-  `infinitary.task.key` is that.
+  `infinitary.task.key` is that. A letters-only bead id counts when it is the
+  `id` of a beads tool.
 - `loose`: it named none, and no `infinitary.task.key` is sent.
 
 The tap never copies an earlier call's task onto a later one. One session covers
