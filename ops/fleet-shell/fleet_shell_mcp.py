@@ -2,12 +2,14 @@
 """Fleet shell: a stdio MCP server for one computer, or the fleet-wide job list.
 
     fleet_shell_mcp.py --computer <name>   run, fetch, job_read, job_wait, job_kill, job_list
-    fleet_shell_mcp.py --computer all      recent_jobs across every computer
+    fleet_shell_mcp.py --computer all      recent_jobs and recent_calls across every computer
 
 Reads computers.json beside it. Each call runs the forced-command wrapper
 (fleet-shell-run) on that computer over ssh and logs one masked line to
 commands.jsonl. A run that goes to the background also gets a line in
-jobs.jsonl, the ledger recent_jobs reads. Python 3.9 standard library only.
+jobs.jsonl, the ledger recent_jobs reads. Every MCP tool call also gets one
+line in tool-calls.jsonl (door, call id, computer, tool, masked subject and
+result, never output), which recent_calls reads. Python 3.9 standard library only.
 
 run(name, comp, args) is also imported as a module by other local tools (the
 versions panel), so its signature and its exit_code/stdout/stderr answer stay.
@@ -20,6 +22,8 @@ KEY = os.path.join(HOME, ".ssh", "fleet_shell_ed25519")
 KNOWN = os.path.join(HERE, "known_hosts")
 LOG = os.path.join(HERE, "commands.jsonl")
 LEDGER = os.path.join(HERE, "jobs.jsonl")
+TOOL_LOG = os.path.join(HERE, "tool-calls.jsonl")
+TOOL_LOG_KEEP = 4
 LOG_MAX = 10 * 1024 * 1024
 KEEP = 50000
 PROTOCOL = "2025-03-26"
@@ -41,9 +45,13 @@ def mask(s):
     return s[:2000]
 
 
-def append_jsonl(path, entry):
+def append_jsonl(path, entry, keep=1):
+    """Append one line; a file past LOG_MAX becomes path.1 and older ones shift up to path.<keep>."""
     try:
         if os.path.exists(path) and os.path.getsize(path) > LOG_MAX:
+            for i in range(keep - 1, 0, -1):
+                if os.path.exists("%s.%d" % (path, i)):
+                    os.replace("%s.%d" % (path, i), "%s.%d" % (path, i + 1))
             os.replace(path, path + ".1")
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         with os.fdopen(fd, "a") as f:
@@ -442,6 +450,103 @@ def recent_jobs(comps, args):
             "note": "Newest first. Lists only commands that went to the background through the fleet shell."}
 
 
+# ---- the call log ----------------------------------------------------------
+DOORS = ("infinitary-app", "mini0-ssh", "direct")
+
+
+def call_subject(tool, args):
+    """What a call was about, from its arguments; a command is masked and cut at 300 characters."""
+    if not isinstance(args, dict):
+        return {}
+    if tool == "run":
+        cmd = args.get("command")
+        s = {"command": mask(cmd)[:300] if isinstance(cmd, str) else None,
+             "cwd": args.get("cwd") if isinstance(args.get("cwd"), str) else None}
+        if args.get("background") is True:
+            s["background"] = True
+        return s
+    if tool == "fetch":
+        path = args.get("path")
+        return {"path": mask(path)[:300] if isinstance(path, str) else "screenshot"}
+    if tool in ("recent_jobs", "recent_calls"):
+        return {"filters": {k: v for k, v in args.items() if isinstance(v, (int, str)) and not isinstance(v, bool)}}
+    jid = args.get("job_id")
+    return {"job_id": jid} if isinstance(jid, str) else {}
+
+
+def call_result(res, error):
+    """exit_code, timed_out and job_id of an answer, or the masked error; never its output."""
+    if error is not None:
+        return {"error": mask(str(error))[:200]}
+    r = {}
+    for k in ("exit_code", "timed_out", "job_id"):
+        if isinstance(res, dict) and res.get(k) is not None:
+            r[k] = res[k]
+    return r
+
+
+def log_tool_call(name, tool, args, meta, started, res, error):
+    try:
+        meta = meta if isinstance(meta, dict) else {}
+        door, cid = meta.get("fleet-shell/door"), meta.get("fleet-shell/call_id")
+        entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
+                 "call_id": cid[:64] if isinstance(cid, str) else None,
+                 "door": door[:40] if isinstance(door, str) and door else "direct",
+                 "computer": name, "tool": tool,
+                 "duration_ms": int((time.time() - started) * 1000)}
+        entry.update(call_subject(tool, args))
+        entry.update(call_result(res, error))
+        append_jsonl(TOOL_LOG, entry, TOOL_LOG_KEEP)
+    except Exception as e:
+        sys.stderr.write("tool log failed: %s\n" % e)
+
+
+def recent_calls(comps, args):
+    since = args.get("since_minutes", 120)
+    limit = args.get("limit", 100)
+    door, machine = args.get("door"), args.get("computer")
+    for key, v, lo, hi in (("since_minutes", since, 1, 10080), ("limit", limit, 1, 500)):
+        if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+            raise ValueError("%s must be an integer from %d to %d" % (key, lo, hi))
+    if door is not None and door not in DOORS:
+        raise ValueError("door must be one of %s" % ", ".join(DOORS))
+    if machine is not None and machine not in comps:
+        raise ValueError("computer must be one of %s" % ", ".join(comps))
+    cutoff = time.time() - since * 60
+    rows = []
+    paths = ["%s.%d" % (TOOL_LOG, i) for i in range(TOOL_LOG_KEEP, 0, -1)] + [TOOL_LOG]
+    for path in paths:
+        try:
+            with open(path) as fh:
+                lines = fh.readlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            t = parse_iso(e.get("time")) if isinstance(e, dict) else None
+            if t is None or t < cutoff:
+                continue
+            if door and e.get("door") != door or machine and e.get("computer") != machine:
+                continue
+            rows.append((t, e))
+    rows.sort(key=lambda x: x[0])
+    rows = [e for _, e in rows[-limit:]]
+    text = []
+    for e in rows:
+        what = e.get("command") or e.get("path") or e.get("job_id") or ""
+        res = ("error: " + e["error"]) if "error" in e else ("exit %s" % e["exit_code"] if "exit_code" in e else
+                                                             ("job %s" % e["job_id"] if "job_id" in e else "ok"))
+        text.append("%s %s %s %s %s %s (%s ms)" % (e.get("time"), e.get("door"), e.get("computer"),
+                                                  e.get("tool"), what, res, e.get("duration_ms")))
+    return {"calls": rows, "count": len(rows), "lines": text, "since_minutes": since,
+            "note": "Oldest first. Each line is one call through the fleet shell with the door it came in by "
+                    "(infinitary-app, mini0-ssh, or direct when it skipped the door); commands are masked "
+                    "and output is never logged. mini0-ssh covers both Claude and Duet."}
+
+
 # ---- MCP over stdio ------------------------------------------------------
 CD_NOTE = ("Each call starts a fresh shell: cd does not carry over to the next call, so pass cwd "
            "(or use git -C and absolute paths).")
@@ -472,6 +577,20 @@ def tool_defs(name, comps):
                        "state": {"type": "string", "enum": ["any", "running", "finished"], "default": "any"},
                        "machine": {"type": "string", "enum": sorted(comps),
                                    "description": "Only this computer's jobs."}},
+                      read_only=True),
+                _tool("recent_calls",
+                      "List recent calls made through the fleet shell on every computer, oldest first: time, "
+                      "call_id, door, computer, tool, the masked command (cut at 300 characters), cwd, "
+                      "path or job_id, and the result (exit_code, timed_out, job_id or error). Never output. "
+                      "Call this at the start of a session, or after switching accounts, to see what shell "
+                      "work was done recently and what it returned. The door is infinitary-app, mini0-ssh "
+                      "(Claude and Duet both) or direct; it does not name the Claude account.",
+                      {"since_minutes": {"type": "integer", "minimum": 1, "maximum": 10080, "default": 120},
+                       "door": {"type": "string", "enum": list(DOORS), "description": "Only calls through this door."},
+                       "computer": {"type": "string", "enum": sorted(comps),
+                                    "description": "Only calls to this computer."},
+                       "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100,
+                                 "description": "The newest this many calls in the window."}},
                       read_only=True)]
     return [
         _tool("run",
@@ -530,7 +649,7 @@ def tool_defs(name, comps):
 
 def call_tool(name, comps, tool, args):
     if name == "all":
-        return recent_jobs(comps, args)
+        return recent_calls(comps, args) if tool == "recent_calls" else recent_jobs(comps, args)
     if tool == "run":
         return run(name, comps[name], args)
     if tool == "fetch":
@@ -547,12 +666,14 @@ def send(o):
         sys.stdout.flush()
 
 
-def answer_call(mid, name, comps, tool, args):
+def answer_call(mid, name, comps, tool, args, meta=None):
+    started = time.time()
     try:
         res = call_tool(name, comps, tool, args)
     except Exception as e:
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "content": [{"type": "text", "text": str(e)}], "isError": True}})
+        log_tool_call(name, tool, args, meta, started, None, e)
         return
     image = res.pop("image", None)
     result = {"content": [{"type": "text", "text": json.dumps(res)}], "isError": False}
@@ -562,6 +683,7 @@ def answer_call(mid, name, comps, tool, args):
     else:
         result["structuredContent"] = res
     send({"jsonrpc": "2.0", "id": mid, "result": result})
+    log_tool_call(name, tool, args, meta, started, res, None)
 
 
 def handle(msg, name, comps, calls):
@@ -586,7 +708,7 @@ def handle(msg, name, comps, calls):
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown tool"}})
             return
         # Each call on its own thread, so a long job_wait does not hold up a run.
-        t = threading.Thread(target=answer_call, args=(mid, name, comps, tool, p.get("arguments") or {}),
+        t = threading.Thread(target=answer_call, args=(mid, name, comps, tool, p.get("arguments") or {}, p.get("_meta")),
                              daemon=True)
         t.start()
         calls.append(t)

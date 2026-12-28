@@ -3,8 +3,10 @@
 #
 #   install.sh wrapper          fleet-shell-run beside this script -> ~/.local/bin/fleet-shell-run
 #   install.sh server           fleet_shell_mcp.py beside this script -> ~/.local/share/fleet-shell/
+#   install.sh door             jungle_stdio.py beside this script -> ~/.local/share/fleet-shell/
 #   install.sh restore wrapper  put back the newest backup install.sh made
 #   install.sh restore server
+#   install.sh restore door
 #
 # Every install first copies the file it replaces to <file>.bak-<UTC stamp>,
 # then checks that the new file compiles before moving it into place, so a
@@ -18,7 +20,8 @@ target_of() {
   case "$1" in
     wrapper) echo "$HOME/.local/bin/fleet-shell-run" ;;
     server) echo "$HOME/.local/share/fleet-shell/fleet_shell_mcp.py" ;;
-    *) echo "unknown piece: $1 (wrapper or server)" >&2; exit 2 ;;
+    door) echo "$HOME/.local/share/fleet-shell/jungle_stdio.py" ;;
+    *) echo "unknown piece: $1 (wrapper, server or door)" >&2; exit 2 ;;
   esac
 }
 
@@ -26,6 +29,7 @@ source_of() {
   case "$1" in
     wrapper) echo "$here/fleet-shell-run" ;;
     server) echo "$here/fleet_shell_mcp.py" ;;
+    door) echo "$here/jungle_stdio.py" ;;
   esac
 }
 
@@ -34,7 +38,7 @@ compiles() {
 }
 
 if [ "${1:-}" = restore ]; then
-  piece=${2:?restore wrapper or restore server}
+  piece=${2:?restore wrapper, server or door}
   target=$(target_of "$piece")
   latest=$(ls -1 "$target".bak-* 2>/dev/null | sort | tail -1 || true)
   [ -n "$latest" ] || { echo "no backup of $target" >&2; exit 1; }
@@ -44,7 +48,7 @@ if [ "${1:-}" = restore ]; then
   exit 0
 fi
 
-piece=${1:?wrapper or server}
+piece=${1:?wrapper, server or door}
 target=$(target_of "$piece")
 src=$(source_of "$piece")
 compiles "$src"
