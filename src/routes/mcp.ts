@@ -39,7 +39,8 @@ import { PRIORITY_INPUT_HELP, parsePriority, priorityLabelError } from '../lib/p
 import { formatWhoami, loadProfile, readWhoamiNotes, serverVersion, updateProfile } from '../lib/whoami'
 import { appendPersonality, editPersonalitySection, ensurePersonality, loadPersonality, savePersonality, PERSONALITY_MAX_CHARS } from '../lib/personality'
 import { backendCommit, BRIDGE_OP_NAMES, captureToolSurface, capabilitiesSince, capabilityStatus, formatBridgeInfo, isSemver, liveToolSurface, loadManifest, onMainEndpoint, schemaHash, setLiveToolSurface, startSessionDescription, whoamiDescription } from '../lib/capabilities'
-import { formatCapabilitiesSummary } from '../lib/start-session'
+import { formatCapabilitiesSummary, storePrimeBlock } from '../lib/start-session'
+import { execStdout } from '../lib/exec'
 import { findWildcard, formatWildcardDescribe, formatWildcardInvoke, formatWildcardList, formatWildcardSearch, formatWildcardUnknownDescribe, invokeWildcard, searchWildcards } from '../lib/wildcard'
 import { checkSurface, extractRecordedTriple, formatSurfaceCheck, latestFeedbackFilename, readFeedbackRecord } from '../lib/surface-compare'
 import { scratchAppend, scratchClear, scratchRead } from '../lib/scratchpad'
@@ -806,21 +807,24 @@ const registerBridgeTools = (rawServer: McpServer): void => {
       title: 'Start session',
       description: startSessionDescription(),
       inputSchema: z.object({
+        store: z.string().max(80).optional().describe('Beads store whose memory and rules to load by running its `prime`, e.g. "duet" for a Claude Duet session. Omit to load none.'),
         client_capabilities_version: z.string().max(40).optional().describe('Bridge version (X.Y.Z) your loaded tool schema came from; adds the delta to live'),
       }),
     },
     async (
-      { client_capabilities_version }: { client_capabilities_version?: string },
+      { client_capabilities_version, store }: { client_capabilities_version?: string; store?: string },
       ctx?: { http?: { authInfo?: { token: string; clientId: string; scopes: string[] } } },
     ) => {
       const m = loadManifest()
-      return ok(whoamiBlock(ctx) + formatCapabilitiesSummary({
+      const session = whoamiBlock(ctx) + formatCapabilitiesSummary({
         version: serverVersion(),
         manifestVersion: m.manifestVersion,
         toolCount: liveToolSurface().length,
         clientVersion: client_capabilities_version?.trim() || undefined,
         manifest: m,
-      }))
+      })
+      if (!store?.trim()) return ok(session)
+      return ok(`${session}\n\n${await storePrimeBlock(store, execStdout)}`)
     },
   )
 

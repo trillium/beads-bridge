@@ -10,7 +10,7 @@ import { toolKey } from '../config'
 import { mcpRouter } from '../routes/mcp'
 import { type CapabilityManifest, liveToolSurface, loadManifest, startSessionDescription, schemaHash } from './capabilities'
 import { defaultPersonality } from './personality'
-import { capabilitiesDelta, formatCapabilitiesSummary, START_SESSION_RULE } from './start-session'
+import { capabilitiesDelta, formatCapabilitiesSummary, START_SESSION_RULE, storePrimeBlock } from './start-session'
 import { serverVersion } from './whoami'
 
 beforeEach(() => {
@@ -145,5 +145,38 @@ describe('contract text and surface', () => {
   })
   it('summary without a client version has no delta', () => {
     assert.ok(!formatCapabilitiesSummary({ version: '1.9.0', manifestVersion: 7, toolCount: 3 }).includes('delta'))
+  })
+})
+
+describe('store prime at session start', () => {
+  const recorder = (out = 'PRIME TEXT') => {
+    const calls: [string, string[]][] = []
+    const run = async (store: string, args: string[]) => { calls.push([store, args]); return out }
+    return { calls, run }
+  }
+  it('runs the named store\'s prime and nothing else', async () => {
+    const { calls, run } = recorder()
+    const out = await storePrimeBlock('duet', run)
+    assert.deepEqual(calls.map(([s, a]) => [s, a[0]]), [['duet', 'prime']])
+    assert.match(out, /## store prime: duet/)
+    assert.ok(out.endsWith('PRIME TEXT'))
+  })
+  it('primes no store for an unknown name', async () => {
+    const { calls, run } = recorder()
+    const out = await storePrimeBlock('no-such-store', run)
+    assert.equal(calls.length, 0)
+    assert.match(out, /not loaded\. unknown store: no-such-store/)
+  })
+  it('says a failed prime failed, without falling back', async () => {
+    const seen: string[] = []
+    const out = await storePrimeBlock('duet', async (s) => { seen.push(s); throw new Error('boom\nstack') })
+    assert.deepEqual(seen, ['duet'])
+    assert.match(out, /`duet prime` failed: boom\. No store was primed\./)
+  })
+  it('start_session takes the store and adds no prime without it', { timeout: 30000 }, async () => {
+    assert.ok(!(await callTool('start_session')).includes('store prime'))
+    assert.match(await callTool('start_session', { store: 'no-such-store' }), /unknown store: no-such-store/)
+    const t = liveToolSurface().find((e) => e.name === 'start_session')
+    assert.ok(JSON.stringify(t!.inputSchema).includes('"store"'))
   })
 })

@@ -1,5 +1,5 @@
 {
-  "manifestVersion": 11,
+  "manifestVersion": 12,
   "note": "Source of truth for shipped Beads Bridge MCP capabilities. A capability is shipped only when implementation + tests + this entry + changelog/version land coherently. See task-qgplz.",
   "capabilities": [
     {
@@ -397,6 +397,7 @@
       "title": "Start session",
       "op": "start_session",
       "introduced": "1.9.0",
+      "changed": "1.15.0",
       "beads": ["task-vog0d", "task-5l0qc", "task-wrsf4", "task-lwckw", "task-hdiyo"]
     },
     {
